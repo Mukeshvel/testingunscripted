@@ -2,44 +2,60 @@ import { createDemoState, getLocalDateString, SLOT_META } from '../data/demoData
 import type {
   DoseBridgeState,
   DoseLog,
+  ExternalNotifierAdapter,
   Medication,
+  MedicationEvent,
+  PatientProfile,
   ScheduledDoseItem,
+  SimulatedOutreachLog,
   TimeSlot,
 } from '../types/dosebridge';
 
-const STORAGE_KEY = 'dosebridge.app.state.v1';
+const STORAGE_KEY = 'dosebridge.platform.state.v2';
 
 export function loadState(): DoseBridgeState {
   try {
     const raw = window.localStorage.getItem(STORAGE_KEY);
     if (!raw) {
-      const initial = createDemoState();
-      saveState(initial);
-      return initial;
+      const demo = createDemoState();
+      const seeded = syncTodayEvents(demo);
+      saveState(seeded);
+      return seeded;
     }
     const parsed = JSON.parse(raw) as Partial<DoseBridgeState>;
     const fallback = createDemoState();
 
-    return {
+    const merged: DoseBridgeState = {
       version: parsed.version ?? fallback.version,
-      patient: {
-        ...fallback.patient,
-        ...(parsed.patient ?? {}),
-        preferences: {
-          ...fallback.patient.preferences,
-          ...(parsed.patient?.preferences ?? {}),
-        },
-      },
+      activePatientId: parsed.activePatientId ?? fallback.activePatientId,
+      acceleratedDemoMode:
+        typeof parsed.acceleratedDemoMode === 'boolean'
+          ? parsed.acceleratedDemoMode
+          : fallback.acceleratedDemoMode,
+      patients:
+        Array.isArray(parsed.patients) && parsed.patients.length > 0
+          ? parsed.patients
+          : fallback.patients,
       medications: Array.isArray(parsed.medications)
         ? parsed.medications
         : fallback.medications,
+      prescriptionDrafts: Array.isArray(parsed.prescriptionDrafts)
+        ? parsed.prescriptionDrafts
+        : fallback.prescriptionDrafts,
       logs: Array.isArray(parsed.logs) ? parsed.logs : fallback.logs,
-      contacts: Array.isArray(parsed.contacts) ? parsed.contacts : fallback.contacts,
-      notes: Array.isArray(parsed.notes) ? parsed.notes : fallback.notes,
+      events: Array.isArray(parsed.events) ? parsed.events : fallback.events,
+      alerts: Array.isArray(parsed.alerts) ? parsed.alerts : fallback.alerts,
+      supportRequests: Array.isArray(parsed.supportRequests)
+        ? parsed.supportRequests
+        : fallback.supportRequests,
+      outreachLogs: Array.isArray(parsed.outreachLogs)
+        ? parsed.outreachLogs
+        : fallback.outreachLogs,
     };
+
+    return syncTodayEvents(merged);
   } catch {
-    const initial = createDemoState();
-    return initial;
+    return syncTodayEvents(createDemoState());
   }
 }
 
@@ -47,40 +63,124 @@ export function saveState(state: DoseBridgeState): void {
   try {
     window.localStorage.setItem(STORAGE_KEY, JSON.stringify(state));
   } catch {
-    // Handle storage quota gracefully if large prescription images are uploaded
+    // Handle storage quota safely if large user photos were uploaded
     try {
-      const trimmedState: DoseBridgeState = {
+      const compact: DoseBridgeState = {
         ...state,
-        medications: state.medications.map((m) => ({
-          ...m,
-          prescriptionImage: undefined,
+        prescriptionDrafts: state.prescriptionDrafts.map((d) => ({
+          ...d,
+          imageUrl:
+            d.imageUrl && d.imageUrl.startsWith('data:') && d.imageUrl.length > 80000
+              ? undefined
+              : d.imageUrl,
         })),
       };
-      window.localStorage.setItem(STORAGE_KEY, JSON.stringify(trimmedState));
+      window.localStorage.setItem(STORAGE_KEY, JSON.stringify(compact));
     } catch {
-      // Ignore unrecoverable storage errors
+      // Ignore unrecoverable quota error
     }
   }
 }
 
 export function resetToDemoState(): DoseBridgeState {
-  const demo = createDemoState();
+  const demo = syncTodayEvents(createDemoState());
   saveState(demo);
   return demo;
 }
 
-export function getScheduledDosesForDate(
+export function syncTodayEvents(state: DoseBridgeState): DoseBridgeState {
+  const today = getLocalDateString(0);
+  const existingMap = new Map<string, MedicationEvent>();
+  for (const ev of state.events) {
+    if (ev.date === today) {
+      existingMap.set(`${ev.patientId}:${ev.medicationId}:${ev.slot}`, ev);
+    }
+  }
+
+  const nextEvents: MedicationEvent[] = state.events.filter((e) => e.date !== today);
+
+  for (const med of state.medications) {
+    if (!med.active || med.approvalStatus !== 'approved') continue;
+    const patient = state.patients.find((p) => p.id === med.patientId);
+    const maxAttempts = patient?.preferences.followUpMaxAttempts ?? 2;
+
+    for (const slot of med.slots) {
+      const key = `${med.patientId}:${med.id}:${slot}`;
+      const existing = existingMap.get(key);
+      const matchedLog = state.logs.find(
+        (l) =>
+          l.patientId === med.patientId &&
+          l.date === today &&
+          l.medicationId === med.id &&
+          l.slot === slot
+      );
+
+      if (existing) {
+        nextEvents.push({
+          ...existing,
+          status:
+            matchedLog?.status === 'taken'
+              ? 'confirmed'
+              : existing.status === 'confirmed' && !matchedLog
+              ? 'due'
+              : existing.status,
+          confirmedAt: matchedLog?.recordedAt ?? existing.confirmedAt,
+          maxFollowUpAttempts: maxAttempts,
+        });
+      } else {
+        nextEvents.push({
+          id: `ev-${today}-${med.id}-${slot}`,
+          patientId: med.patientId,
+          medicationId: med.id,
+          medicationName: med.name,
+          strength: med.strength,
+          slot,
+          scheduledTime: SLOT_META[slot].defaultTime,
+          date: today,
+          status: matchedLog?.status === 'taken' ? 'confirmed' : 'upcoming',
+          followUpAttempts: 0,
+          maxFollowUpAttempts: maxAttempts,
+          confirmedAt: matchedLog?.recordedAt,
+          duplicateAttemptCount: 0,
+        });
+      }
+    }
+  }
+
+  return {
+    ...state,
+    events: nextEvents,
+  };
+}
+
+export function getScheduledDosesForPatient(
   medications: Medication[],
   logs: DoseLog[],
+  events: MedicationEvent[],
+  patientId: string,
   dateStr = getLocalDateString(0)
 ): ScheduledDoseItem[] {
   const items: ScheduledDoseItem[] = [];
 
   for (const med of medications) {
-    if (!med.active) continue;
+    if (med.patientId !== patientId || !med.active || med.approvalStatus !== 'approved') {
+      continue;
+    }
+
     for (const slot of med.slots) {
       const matchedLog = logs.find(
-        (l) => l.date === dateStr && l.medicationId === med.id && l.slot === slot
+        (l) =>
+          l.patientId === patientId &&
+          l.date === dateStr &&
+          l.medicationId === med.id &&
+          l.slot === slot
+      );
+      const matchedEvent = events.find(
+        (e) =>
+          e.patientId === patientId &&
+          e.date === dateStr &&
+          e.medicationId === med.id &&
+          e.slot === slot
       );
 
       items.push({
@@ -90,6 +190,7 @@ export function getScheduledDosesForDate(
         scheduledTime: SLOT_META[slot].defaultTime,
         status: matchedLog ? matchedLog.status : 'pending',
         log: matchedLog,
+        event: matchedEvent,
       });
     }
   }
@@ -119,38 +220,65 @@ export function getNextDueDose(
 
   const currentSlot = getCurrentRecommendedSlot();
   const currentOrder = SLOT_META[currentSlot].order;
-
-  const atOrAfterCurrent = pending.find(
-    (item) => SLOT_META[item.slot].order >= currentOrder
-  );
-  return atOrAfterCurrent ?? pending[0];
+  return pending.find((i) => SLOT_META[i.slot].order >= currentOrder) ?? pending[0];
 }
 
-export function buildCareSummaryText(state: DoseBridgeState): string {
+export function buildCareSummaryText(
+  patient: PatientProfile,
+  medications: Medication[],
+  logs: DoseLog[],
+  events: MedicationEvent[]
+): string {
   const today = getLocalDateString(0);
-  const scheduled = getScheduledDosesForDate(state.medications, state.logs, today);
+  const scheduled = getScheduledDosesForPatient(
+    medications,
+    logs,
+    events,
+    patient.id,
+    today
+  );
   const takenCount = scheduled.filter((s) => s.status === 'taken').length;
 
-  const lines: string[] = [
-    `DOSEBRIDGE CAREGIVER SUMMARY`,
-    `Patient: ${state.patient.name}`,
+  return [
+    `DOSEBRIDGE CARE SUMMARY (LOCAL DEMONSTRATION DATA)`,
+    `Patient: ${patient.name} (${patient.profileTag})`,
     `Date: ${today}`,
-    `Today's Progress: ${takenCount} of ${scheduled.length} scheduled doses taken`,
+    `Today's Progress: ${takenCount} / ${scheduled.length} doses confirmed`,
     ``,
-    `ACTIVE MEDICATIONS (${state.medications.filter((m) => m.active).length}):`,
-    ...state.medications
-      .filter((m) => m.active)
+    `APPROVED MEDICATIONS:`,
+    ...medications
+      .filter((m) => m.patientId === patient.id && m.approvalStatus === 'approved')
       .map(
         (m) =>
-          `- ${m.name} (${m.strength}) | Qty: ${m.quantity} ${m.color} ${m.shape} | Slots: ${m.slots.join(', ')}`
+          `- ${m.name} ${m.strength} | Qty: ${m.quantity} | Slots: ${m.slots.join(', ')} | Tactile: ${m.tactileNote}`
       ),
     ``,
-    `TODAY'S SCHEDULE:`,
-    ...scheduled.map(
-      (s) =>
-        `- [${s.status.toUpperCase()}] ${SLOT_META[s.slot].label} (${s.scheduledTime}): ${s.medication.name} ${s.medication.strength}`
+    `ADAPTIVE ACCESSIBILITY MEMORY:`,
+    ...Object.values(patient.taskAccessibilityMap).map(
+      (pref) =>
+        `- ${pref.taskKey}: Preferred=${pref.preferredMethod} (Worked=${pref.successCount}, Failed=${pref.failureCount})`
     ),
-  ];
+  ].join('\n');
+}
 
-  return lines.join('\n');
+/**
+ * Modular simulated external outreach adapters (Telephone, SMS, WhatsApp).
+ * Explicitly records simulated: true and never claims a real external transmission occurred.
+ */
+export function createSimulatedOutreach(
+  channel: ExternalNotifierAdapter['channel'] | 'elevenlabs_agent',
+  patientId: string,
+  recipient: string,
+  previewMessage: string
+): SimulatedOutreachLog {
+  return {
+    id: `outreach-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`,
+    patientId,
+    channel,
+    recipient,
+    previewMessage,
+    simulated: true,
+    statusLabel: 'Simulated (External credentials not configured)',
+    createdAt: new Date().toISOString(),
+  };
 }

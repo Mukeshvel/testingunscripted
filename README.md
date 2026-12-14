@@ -1,81 +1,78 @@
-# DoseBridge
+# DoseBridge — Voice-First Adaptive Medication Accessibility Platform
 
-**DoseBridge** is an accessible, mobile-first healthcare web application designed to help patients who cannot read or have visual limitations independently manage their daily medications—while keeping family members and caregivers informed.
+> **Non-Clinical Prototype Notice:** DoseBridge is a hackathon prototype built strictly with fictional prescriptions and mock demonstration patient profiles. It is not a certified medical device or clinical pharmacy service.
 
-This Phase 1 release establishes a portable, zero-backend foundation that runs completely offline in the browser with `localStorage` persistence and browser-native Web Speech audio guidance.
+**DoseBridge** helps people who cannot read, have partial or complete blindness, or experience temporary post-operative visual impairment understand and follow verified medication instructions independently.
 
-## Core Screens & Features
+At its core is an **Adaptive Medication Assistance Engine** that identifies the barrier blocking a patient, dynamically switches its explanation modality, performs a short teach-back verification, and remembers which method worked per patient and task.
 
-1. **Voice-First Visual Guide** — Text-free visual medication cards displaying exact pill shape, color, dose count, time-of-day icon, and meal cues, paired with one-tap spoken instructions (`window.speechSynthesis`) and oversized confirmation controls.
-2. **Patient Onboarding & Accessibility Preferences** — Configure patient profile, high-contrast display mode, extra-large typography, haptic feedback, and voice reading speed (`Slow`, `Normal`, `Crisp`) with live visual and audio previews.
-3. **Prescription Upload & Manual Entry** — Attach prescription bottle photos with live zoomable preview (plus a sample label loader for quick testing) alongside a structured manual medication form and visual pill appearance builder.
-4. **Medication Plan & Daily Schedule** — Organized by Morning, Midday, Evening, and Bedtime slots with adherence progress ring, time/status filters, audio playback, and edit/delete controls.
-5. **Family & Caregiver Overview** — Adherence metrics, missed/skipped alerts, caregiver check-off controls, care notes, emergency/pharmacy contacts directory, and downloadable `.txt` care summaries.
-6. **Medication History & Settings** — Chronological dose log with filtering by medication and status, accessibility controls, and one-click reset to demonstration data.
+---
+
+## Three Interconnected Experiences
+
+1. **Patient Workspace (Zero Visible Text, Voice-First)**
+   - Contains **zero visible text** inside the medication plan canvas.
+   - Displays sun/moon time illustrations, meal/water illustrations, real medicine package photographs, tactile symbol badges, and animated pill-counting visuals.
+   - Supports **English** and **Tamil** spoken guidance via the browser Web Speech API (`speechSynthesis` / `SpeechRecognition` where supported) with clear fallback handling and an extensible `SpeechProviderAdapter` interface for **ElevenLabs**.
+   - Includes **Audio-First Screenless Quadrant Mode** for completely blind users, high-contrast display toggle, camera package scanning, duplicate-confirmation guard, and 8-barrier adaptive teach-back recovery.
+
+2. **Family & Caregiver Workspace**
+   - Independent patient onboarding without requiring pharmacy registration.
+   - Interactive switcher across three fictional demonstration profiles:
+     - **Lakshmi Narayanan** (Tamil-speaking patient who cannot read)
+     - **Arthur Pendelton** (Temporary visual impairment after cataract eye surgery)
+     - **Meera Krishnan** (Completely blind patient using Audio-First screenless mode)
+   - Prescription photo upload/camera capture + **server-side Gemini structured extraction** (or **Local Demo Mock Extraction** when no `GEMINI_API_KEY` is configured), highlighting uncertain/missing fields without inventing data.
+   - **Proactive Event Scheduler** with Accelerated Demo Mode, follow-up tracking, unconfirmed dose escalation, caregiver alerts, contacts, notes, and `.txt` care summary export.
+
+3. **Support Workspace (Simulated Professional Verification)**
+   - Review queue comparing original prescription images side-by-side against extracted fields.
+   - Resolve uncertain/missing fields, assign physical medicine package photos & tactile symbols, and **Approve & Publish** records before they appear on the patient's plan.
+   - Manage escalated support requests (`unknown_package`, `supply_missing`, `unconfirmed_escalation`, `patient_confusion`) and inspect speech capability & simulated external outreach logs.
+
+---
 
 ## Tech Stack
 
-- **React 19** + **TypeScript**
-- **Vite 8**
-- **Tailwind CSS v4**
-- **Lucide React** icons
-- **Browser Web Speech API** (`speechSynthesis` + optional `SpeechRecognition`) & `localStorage`
+- **Frontend:** React 19, TypeScript, Vite 8, Tailwind CSS v4, Lucide Icons
+- **Backend:** Node.js (`v22+`) + Express 5 (`server.ts`)
+- **AI Integration:** Server-side `@google/genai` (`gemini-4-hydrogen`) via `GEMINI_API_KEY` (never exposed to browser code)
+- **Persistence:** Browser `localStorage` (`dosebridge.platform.state.v2`) for local demonstration persistence across refreshes, clearly separated from future cross-device database sync
 
-No API keys, databases, or external runtime dependencies are required.
+---
 
 ## Local Development
 
 ```bash
 npm install
+cp .env.example .env   # Optional: add GEMINI_API_KEY for live extraction & package vision
 npm run dev
 ```
 
-Open `http://localhost:3000` in your browser.
+Open `http://localhost:3000`.
 
-## Production Build
+### Running Without API Keys (Local Demo Mode)
+DoseBridge runs fully without `GEMINI_API_KEY`:
+- Use **Mock Extract: Clinic Rx** or **Mock Extract: Unclear Rx** in the Family Workspace to test structured extraction and uncertain-field flagging.
+- Use manual prescription entry, physical package reference cards, the 8-barrier Adaptive Engine simulator, and the Accelerated Demo Mode scheduler completely offline.
+
+---
+
+## Production Build & Node.js Hosting
 
 ```bash
 npm run lint
 npm run build
-npm run preview
+NODE_ENV=production npm start
 ```
 
-## Deployment (Vercel & Netlify)
+The repository includes `render.yaml` and `Procfile` for Node.js hosting platforms (Render, Railway, Fly.io, etc.). Configure `PORT` (defaults to `3000`) and optionally `GEMINI_API_KEY` in your host's environment variables.
 
-The project includes `vercel.json` and `public/_redirects` for zero-config static SPA deployment:
+---
 
-- **Vercel**: Connect the repository and deploy (build command: `npm run build`, output directory: `dist`).
-- **Netlify**: Connect the repository and deploy (build command: `npm run build`, publish directory: `dist`).
+## Security & Privacy Architecture
 
-## Project Structure
-
-```text
-src/
-  components/
-    AccessibilityDrawer.tsx
-    AddMedicationScreen.tsx
-    CaregiverScreen.tsx
-    HeaderNav.tsx
-    OnboardingScreen.tsx
-    PillVisual.tsx
-    ScheduleScreen.tsx
-    SettingsHistoryScreen.tsx
-    VoiceGuideScreen.tsx
-  data/
-    demoData.ts
-  services/
-    speechService.ts
-    storageService.ts
-  types/
-    dosebridge.ts
-  App.tsx
-  index.css
-  main.tsx
-```
-
-## Future Phase Extensibility
-
-Type definitions (`PrescriptionExtractionAdapter`) and service boundaries (`storageService.ts`, `speechService.ts`) are intentionally decoupled so future phases can plug in:
-- Prescription label OCR / AI extraction services
-- Patient & caregiver authentication and real-time cloud sync
-- Automated voice/SMS telephony reminders
+- `GEMINI_API_KEY` is read strictly on the Express server (`process.env.GEMINI_API_KEY`) and never bundled into Vite client assets.
+- All prescription image payloads are validated on `/api/prescriptions/extract` and `/api/medicines/identify` for base64 image MIME type and size limits.
+- Visual package identification and OCR extraction are explicitly treated as **candidate matches**, requiring human support verification before publishing to the patient plan.
+- External notifications (Telephone, SMS, WhatsApp, ElevenLabs) are explicitly labeled as **simulated** logs unless real provider credentials are integrated.
