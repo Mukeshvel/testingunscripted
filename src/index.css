@@ -1,0 +1,78 @@
+@import "tailwindcss";
+
+@layer base {
+  :root {
+    --font-display: 'Plus Jakarta Sans', system-ui, -apple-system, sans-serif;
+    --font-sans: 'Public Sans', system-ui, -apple-system, sans-serif;
+    --font-mono: 'JetBrains Mono', ui-monospace, SFMono-Regular, monospace;
+    --surface-canvas: #F7F9FB;
+    --surface-card: #FFFFFF;
+    --surface-subtle: #EEF3F6;
+    --ink-primary: #0F172A;
+    --ink-secondary: #334155;
+    --ink-muted: #475569;
+    --border-hairline: #DCE3EA;
+    --accent-primary: #0D6E6E;
+    --accent-primary-hover: #0A5656;
+    --accent-soft: #E6F4F3;
+  }
+
+  html {
+    font-family: var(--font-sans);
+    background-color: var(--surface-canvas);
+    color: var(--ink-primary);
+    -webkit-font-smoothing: antialiased;
+    -moz-osx-font-smoothing: grayscale;
+  }
+
+  html.a11y-large-text {
+    font-size: 19px;
+  }
+
+  html.a11y-high-contrast {
+    --surface-canvas: #FFFFFF;
+    --surface-card: #FFFFFF;
+    --surface-subtle: #F1F5F9;
+    --ink-primary: #000000;
+    --ink-secondary: #0F172A;
+    --ink-muted: #1E293B;
+    --border-hairline: #0F172A;
+    --accent-primary: #0047AB;
+    --accent-primary-hover: #003580;
+    --accent-soft: #E0ECFF;
+  }
+
+  h1, h2, h3, h4, .font-display {
+    font-family: var(--font-display);
+  }
+
+  .font-mono-tabular {
+    font-family: var(--font-mono);
+    font-variant-numeric: tabular-nums;
+  }
+}
+
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+
+.text-balance {
+  text-wrap: balance;
+}
+
+.ease-settle {
+  transition-timing-function: cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+.pb-safe {
+  padding-bottom: env(safe-area-inset-bottom, 0px);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
+}

@@ -1,0 +1,6 @@
+{
+  "name": "DoseBridge",
+  "description": "Accessible, mobile-first medication management companion with voice-first and visual guidance for patients with reading or visual limitations.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
