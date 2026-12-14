@@ -4,8 +4,10 @@ import {
   CheckCircle2,
   ClipboardCheck,
   FileCheck2,
+  FileText,
   PhoneCall,
   Radio,
+  Server,
   ShieldCheck,
   Volume2,
 } from 'lucide-react';
@@ -17,7 +19,10 @@ import {
   SLOT_META,
   TACTILE_SYMBOL_META,
 } from '../data/demoData';
-import type { ServerHealthStatus } from '../services/prescriptionService';
+import type {
+  ServerHealthStatus,
+  ServerSchedulerSnapshot,
+} from '../services/prescriptionService';
 import { inspectVoiceCapabilities } from '../services/speechService';
 import type {
   DoseBridgeState,
@@ -31,6 +36,7 @@ import { PillGraphic } from './PillVisual';
 interface SupportWorkspaceProps {
   state: DoseBridgeState;
   serverHealth: ServerHealthStatus;
+  schedulerSnapshot: ServerSchedulerSnapshot | null;
   onUpdateDraftItem: (
     draftId: string,
     itemId: string,
@@ -51,6 +57,7 @@ const PACKAGE_GALLERY = [
 export const SupportWorkspace: React.FC<SupportWorkspaceProps> = ({
   state,
   serverHealth,
+  schedulerSnapshot,
   onUpdateDraftItem,
   onApproveAndPublishDraft,
   onFlagDraftClarification,
@@ -92,15 +99,15 @@ export const SupportWorkspace: React.FC<SupportWorkspaceProps> = ({
           <span
             className={`px-3 py-1.5 rounded-xl border ${
               serverHealth.geminiConfigured
-                ? 'bg-emerald-50 border-emerald-300 text-emerald-900'
-                : 'bg-amber-50 border-amber-300 text-amber-950'
+                ? 'bg-[var(--status-ok-bg)] border-[var(--status-ok-border)] text-[var(--status-ok-ink)]'
+                : 'bg-[var(--status-warn-bg)] border-[var(--status-warn-border)] text-[var(--status-warn-ink)]'
             }`}
           >
             {serverHealth.geminiConfigured
               ? 'Server Gemini Vision: Configured'
               : 'Local Demo Mode (No GEMINI_API_KEY)'}
           </span>
-          <span className="px-3 py-1.5 rounded-xl border border-[var(--border-hairline)] bg-[var(--surface-card)]">
+          <span className="px-3 py-1.5 rounded-xl border border-[var(--border-hairline)] bg-[var(--surface-card)] tabular-nums">
             Pending Reviews: {pendingDrafts.length} · Open Tickets: {openRequests.length}
           </span>
         </div>
@@ -144,11 +151,24 @@ export const SupportWorkspace: React.FC<SupportWorkspaceProps> = ({
             <div className="lg:col-span-5 space-y-3">
               <div className="rounded-2xl border border-[var(--border-hairline)] bg-[var(--surface-canvas)] overflow-hidden p-3">
                 {activeDraft.imageUrl ? (
-                  <img
-                    src={activeDraft.imageUrl}
-                    alt={`Prescription submitted for ${activeDraft.patientName}`}
-                    className="w-full max-h-96 object-contain rounded-xl bg-white"
-                  />
+                  activeDraft.imageUrl.startsWith('data:application/pdf') ? (
+                    <div className="h-52 flex flex-col items-center justify-center gap-2 text-center p-4 bg-[var(--surface-card)] rounded-xl border border-[var(--border-hairline)]">
+                      <FileText className="w-10 h-10 text-[var(--accent-primary)]" aria-hidden="true" />
+                      <div className="text-sm font-bold text-[var(--ink-primary)] truncate max-w-full">
+                        {activeDraft.fileName || 'prescription.pdf'}
+                      </div>
+                      <div className="text-xs text-[var(--ink-muted)]">
+                        PDF prescription uploaded for clinical support review
+                      </div>
+                    </div>
+                  ) : (
+                    <img
+                      src={activeDraft.imageUrl}
+                      alt={`Prescription submitted for ${activeDraft.patientName}`}
+                      referrerPolicy="no-referrer"
+                      className="w-full max-h-96 object-contain rounded-xl bg-white"
+                    />
+                  )
                 ) : (
                   <div className="h-52 flex items-center justify-center text-sm text-[var(--ink-muted)]">
                     Manual submission (no image attached)
@@ -192,7 +212,7 @@ export const SupportWorkspace: React.FC<SupportWorkspaceProps> = ({
                     </div>
 
                     {hasWarnings && (
-                      <div className="p-3 rounded-xl bg-amber-50 border border-amber-300 text-xs text-amber-950 flex items-start gap-2">
+                      <div className="p-3 rounded-xl bg-[var(--status-warn-bg)] border border-[var(--status-warn-border)] text-xs text-[var(--status-warn-ink)] flex items-start gap-2">
                         <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" aria-hidden="true" />
                         <div>
                           {item.uncertainFields.length > 0 && (
@@ -400,46 +420,72 @@ export const SupportWorkspace: React.FC<SupportWorkspaceProps> = ({
                 );
               })}
 
-              {activeDraft.status !== 'approved' ? (
-                <div className="p-4 rounded-2xl border border-[var(--border-hairline)] bg-[var(--surface-subtle)] space-y-3">
-                  <input
-                    type="text"
-                    value={reviewerNote}
-                    onChange={(e) => setReviewerNote(e.target.value)}
-                    placeholder="Reviewer verification note (e.g. Confirmed dosage and morning timing against Rx image)"
-                    className="w-full min-h-[44px] px-3.5 rounded-xl border border-[var(--border-hairline)] bg-[var(--surface-card)] text-sm"
-                  />
-                  <div className="flex flex-col sm:flex-row gap-3">
-                    <button
-                      type="button"
-                      onClick={() => {
-                        onApproveAndPublishDraft(
-                          activeDraft.id,
-                          reviewerNote || 'Verified via Support Workspace (Simulated)'
-                        );
-                        setReviewerNote('');
-                      }}
-                      className="flex-1 min-h-[48px] px-5 py-2.5 rounded-xl bg-emerald-700 hover:bg-emerald-800 text-white font-semibold text-sm inline-flex items-center justify-center gap-2"
-                    >
-                      <ShieldCheck className="w-5 h-5" aria-hidden="true" />
-                      <span>Approve & Publish to Patient Plan</span>
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() =>
-                        onFlagDraftClarification(
-                          activeDraft.id,
-                          reviewerNote || 'Clarification requested from caregiver.'
-                        )
-                      }
-                      className="min-h-[48px] px-4 py-2.5 rounded-xl border border-amber-400 bg-amber-50 text-amber-950 font-semibold text-sm"
-                    >
-                      Flag Unclear
-                    </button>
+              {activeDraft.status !== 'approved' ? (() => {
+                const draftValidationIssues = activeDraft.items.flatMap((it, idx) => {
+                  const issues: string[] = [];
+                  if (!it.medicineName.trim()) issues.push(`Item #${idx + 1}: Medicine Name`);
+                  if (!it.strength.trim()) issues.push(`Item #${idx + 1}: Strength`);
+                  if (it.quantity === null || it.quantity < 1) issues.push(`Item #${idx + 1}: Quantity`);
+                  if (it.timing.length === 0) issues.push(`Item #${idx + 1}: Schedule Slot`);
+                  return issues;
+                });
+                const canPublish = activeDraft.items.length > 0 && draftValidationIssues.length === 0;
+
+                return (
+                  <div className="p-4 rounded-2xl border border-[var(--border-hairline)] bg-[var(--surface-subtle)] space-y-3">
+                    {draftValidationIssues.length > 0 && (
+                      <div
+                        role="alert"
+                        className="p-3 rounded-xl bg-[var(--status-danger-bg)] border border-[var(--status-danger-border)] text-xs text-[var(--status-danger-ink)] flex items-start gap-2"
+                      >
+                        <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" aria-hidden="true" />
+                        <div>
+                          <strong>Required clinical fields incomplete before publishing:</strong>{' '}
+                          {draftValidationIssues.join(' · ')}
+                        </div>
+                      </div>
+                    )}
+                    <input
+                      type="text"
+                      value={reviewerNote}
+                      onChange={(e) => setReviewerNote(e.target.value)}
+                      placeholder="Reviewer verification note (e.g. Confirmed dosage and morning timing against Rx image)"
+                      className="w-full min-h-[44px] px-3.5 rounded-xl border border-[var(--border-hairline)] bg-[var(--surface-card)] text-sm"
+                    />
+                    <div className="flex flex-col sm:flex-row gap-3">
+                      <button
+                        type="button"
+                        disabled={!canPublish}
+                        onClick={() => {
+                          if (!canPublish) return;
+                          onApproveAndPublishDraft(
+                            activeDraft.id,
+                            reviewerNote || 'Verified via Support Workspace (Simulated)'
+                          );
+                          setReviewerNote('');
+                        }}
+                        className="flex-1 min-h-[48px] px-5 py-2.5 rounded-xl bg-emerald-700 hover:bg-emerald-800 disabled:opacity-45 disabled:cursor-not-allowed text-white font-semibold text-sm inline-flex items-center justify-center gap-2"
+                      >
+                        <ShieldCheck className="w-5 h-5" aria-hidden="true" />
+                        <span>Approve &amp; Publish to Patient Plan</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          onFlagDraftClarification(
+                            activeDraft.id,
+                            reviewerNote || 'Clarification requested from caregiver.'
+                          )
+                        }
+                        className="min-h-[48px] px-4 py-2.5 rounded-xl border border-[var(--status-warn-border)] bg-[var(--status-warn-bg)] text-[var(--status-warn-ink)] font-semibold text-sm"
+                      >
+                        Flag Unclear
+                      </button>
+                    </div>
                   </div>
-                </div>
-              ) : (
-                <div className="p-4 rounded-2xl bg-emerald-50 border border-emerald-300 text-emerald-950 text-sm font-semibold flex items-center gap-2.5">
+                );
+              })() : (
+                <div className="p-4 rounded-2xl bg-[var(--status-ok-bg)] border border-[var(--status-ok-border)] text-[var(--status-ok-ink)] text-sm font-semibold flex items-center gap-2.5">
                   <CheckCircle2 className="w-5 h-5 shrink-0" aria-hidden="true" />
                   <span>
                     Published to {activeDraft.patientName}&apos;s approved patient plan.
@@ -471,9 +517,9 @@ export const SupportWorkspace: React.FC<SupportWorkspaceProps> = ({
               {openRequests.map((req) => (
                 <div
                   key={req.id}
-                  className="p-4 rounded-2xl border border-amber-300 bg-amber-50/70 space-y-3"
+                  className="p-4 rounded-2xl border border-[var(--status-warn-border)] bg-[var(--status-warn-bg)] space-y-3"
                 >
-                  <div className="flex items-center justify-between gap-2 text-xs text-amber-950 font-semibold">
+                  <div className="flex items-center justify-between gap-2 text-xs text-[var(--status-warn-ink)] font-semibold">
                     <span>
                       {req.patientName} · {req.type.replace(/_/g, ' ')}
                     </span>
@@ -498,7 +544,7 @@ export const SupportWorkspace: React.FC<SupportWorkspaceProps> = ({
                         }))
                       }
                       placeholder="Resolution action taken…"
-                      className="flex-1 min-h-[42px] px-3 rounded-xl border border-[var(--border-hairline)] bg-white text-sm"
+                      className="flex-1 min-h-[42px] px-3 rounded-xl border border-[var(--border-hairline)] bg-[var(--surface-card)] text-sm text-[var(--ink-primary)]"
                     />
                     <button
                       type="button"
@@ -538,17 +584,87 @@ export const SupportWorkspace: React.FC<SupportWorkspaceProps> = ({
           )}
         </section>
 
-        {/* System Diagnostics, Speech Capabilities & Simulated Outreach Log */}
+        {/* System Diagnostics, Integration Matrix & Notification Delivery History */}
         <aside className="lg:col-span-5 space-y-5">
+          <section className="bg-[var(--surface-card)] border border-[var(--border-hairline)] rounded-3xl p-5 sm:p-6 space-y-3">
+            <div className="flex items-center gap-2.5">
+              <Server className="w-5 h-5 text-[var(--accent-primary)]" aria-hidden="true" />
+              <h2 className="font-display text-lg font-bold">
+                Backend Integration Readiness
+              </h2>
+            </div>
+
+            <div className="text-xs space-y-2">
+              {[
+                {
+                  label: 'Gemini AI (Rx / OCR / Agent)',
+                  ready: Boolean(serverHealth.integrations?.gemini.configured),
+                  value: serverHealth.integrations?.gemini.configured
+                    ? 'Configured'
+                    : 'Deterministic Demo Fallback',
+                },
+                {
+                  label: 'ElevenLabs Neural Voice (TTS/STT)',
+                  ready: Boolean(serverHealth.integrations?.elevenLabs.configured),
+                  value: serverHealth.integrations?.elevenLabs.configured
+                    ? `Active (${serverHealth.integrations.elevenLabs.cachedAudioEntries} cached)`
+                    : 'Unavailable (Browser Speech Fallback)',
+                },
+                {
+                  label: 'Adaption Policy Endpoint',
+                  ready: Boolean(serverHealth.integrations?.adaption.endpointConfigured),
+                  value: serverHealth.integrations?.adaption.endpointConfigured
+                    ? 'Connected'
+                    : `Local Policy + ${serverHealth.integrations?.adaption.datasetSize ?? 15} Dataset Rows`,
+                },
+                {
+                  label: 'Supabase DB & OTP Consent Auth',
+                  ready: Boolean(serverHealth.integrations?.supabase.configured),
+                  value: serverHealth.integrations?.supabase.configured
+                    ? 'Connected'
+                    : 'LocalStorage Demo Mode',
+                },
+                {
+                  label: 'Twilio Voice / SMS / WhatsApp',
+                  ready: Boolean(serverHealth.integrations?.telephony.twilioConfigured),
+                  value: serverHealth.integrations?.telephony.twilioConfigured
+                    ? 'Configured (Real Dispatch)'
+                    : 'Simulated Demo Outreach Only',
+                },
+                {
+                  label: 'Node.js Proactive Scheduler',
+                  ready: Boolean(serverHealth.integrations?.scheduler.running),
+                  value: serverHealth.integrations?.scheduler.running
+                    ? `Running (${serverHealth.integrations.scheduler.trackedEvents} events)`
+                    : 'Stopped',
+                },
+              ].map((row) => (
+                <div
+                  key={row.label}
+                  className="flex items-center justify-between gap-2 py-1.5 border-b border-[var(--border-hairline)] last:border-b-0"
+                >
+                  <span className="text-[var(--ink-muted)]">{row.label}</span>
+                  <span
+                    className={`font-semibold text-right ${
+                      row.ready ? 'text-emerald-700' : 'text-amber-800'
+                    }`}
+                  >
+                    {row.value}
+                  </span>
+                </div>
+              ))}
+            </div>
+          </section>
+
           <section className="bg-[var(--surface-card)] border border-[var(--border-hairline)] rounded-3xl p-5 sm:p-6 space-y-3">
             <div className="flex items-center gap-2.5">
               <Volume2 className="w-5 h-5 text-[var(--accent-primary)]" aria-hidden="true" />
               <h2 className="font-display text-lg font-bold">
-                Speech & Device Capability Check
+                Browser Speech & Mic Check
               </h2>
             </div>
 
-            <div className="text-sm space-y-2">
+            <div className="text-xs space-y-2">
               <div className="flex justify-between py-1 border-b border-[var(--border-hairline)]">
                 <span className="text-[var(--ink-muted)]">Web Speech Synthesis</span>
                 <span className="font-semibold">
@@ -556,23 +672,23 @@ export const SupportWorkspace: React.FC<SupportWorkspaceProps> = ({
                 </span>
               </div>
               <div className="flex justify-between py-1 border-b border-[var(--border-hairline)]">
-                <span className="text-[var(--ink-muted)]">Voice Microphone (STT)</span>
+                <span className="text-[var(--ink-muted)]">Mic Audio Recorder (ElevenLabs STT)</span>
+                <span className="font-semibold">
+                  {voiceCaps.mediaRecorderSupported ? 'Supported' : 'Unavailable'}
+                </span>
+              </div>
+              <div className="flex justify-between py-1 border-b border-[var(--border-hairline)]">
+                <span className="text-[var(--ink-muted)]">Browser SpeechRecognition</span>
                 <span className="font-semibold">
                   {voiceCaps.speechRecognitionSupported ? 'Supported' : 'Fallback to Tap'}
                 </span>
               </div>
-              <div className="flex justify-between py-1 border-b border-[var(--border-hairline)]">
-                <span className="text-[var(--ink-muted)]">Tamil (ta-IN) Voice</span>
+              <div className="flex justify-between py-1">
+                <span className="text-[var(--ink-muted)]">Native Tamil (ta-IN) Voice</span>
                 <span className="font-semibold">
                   {voiceCaps.tamilVoiceAvailable
                     ? voiceCaps.tamilVoiceName
-                    : 'Not installed (Fallback active)'}
-                </span>
-              </div>
-              <div className="flex justify-between py-1">
-                <span className="text-[var(--ink-muted)]">ElevenLabs Adapter</span>
-                <span className="font-semibold text-[var(--ink-muted)]">
-                  Modular Stub (No API Key)
+                    : 'Not installed (ElevenLabs / default fallback)'}
                 </span>
               </div>
             </div>
@@ -582,20 +698,47 @@ export const SupportWorkspace: React.FC<SupportWorkspaceProps> = ({
             <div className="flex items-center gap-2.5">
               <Radio className="w-5 h-5 text-[var(--accent-primary)]" aria-hidden="true" />
               <h2 className="font-display text-lg font-bold">
-                Simulated External Outreach Log
+                Notification Delivery Log
               </h2>
             </div>
             <p className="text-xs text-[var(--ink-muted)]">
-              Telephone, SMS, and WhatsApp alerts below are simulated events. No real calls or messages are sent without provider credentials.
+              Distinguishes real Twilio Voice/SMS/WhatsApp dispatches from explicit simulated demo events when provider credentials are unconfigured.
             </p>
 
-            {state.outreachLogs.length === 0 ? (
+            {(schedulerSnapshot?.notifications.length ?? 0) === 0 &&
+            state.outreachLogs.length === 0 ? (
               <div className="p-4 rounded-2xl bg-[var(--surface-canvas)] border border-[var(--border-hairline)] text-xs text-[var(--ink-muted)]">
-                No simulated outreach events logged yet. Trigger an escalation or unconfirmed follow-up to inspect the payload.
+                No notification events logged yet. Trigger a due reminder or escalation to inspect delivery payloads.
               </div>
             ) : (
-              <div className="space-y-2.5 max-h-64 overflow-y-auto">
-                {state.outreachLogs.slice(0, 8).map((log) => (
+              <div className="space-y-2.5 max-h-72 overflow-y-auto">
+                {schedulerSnapshot?.notifications.slice(0, 6).map((n) => (
+                  <div
+                    key={n.id}
+                    className="p-3 rounded-xl bg-[var(--surface-canvas)] border border-[var(--border-hairline)] text-xs space-y-1"
+                  >
+                    <div className="flex items-center justify-between font-semibold gap-2">
+                      <span className="inline-flex items-center gap-1.5 uppercase">
+                        <PhoneCall className="w-3.5 h-3.5 text-[var(--accent-primary)]" aria-hidden="true" />
+                        {n.channel} → {n.recipient}
+                      </span>
+                      <span
+                        className={`px-2 py-0.5 rounded-md font-bold uppercase ${
+                          n.status === 'delivered_real'
+                            ? 'bg-[var(--status-ok-bg)] text-[var(--status-ok-ink)]'
+                            : n.status === 'delivery_failed'
+                            ? 'bg-[var(--status-danger-bg)] text-[var(--status-danger-ink)]'
+                            : 'bg-[var(--status-warn-bg)] text-[var(--status-warn-ink)]'
+                        }`}
+                      >
+                        {n.status.replace('_', ' ')}
+                      </span>
+                    </div>
+                    <p className="text-[var(--ink-secondary)]">{n.message}</p>
+                    {n.error && <p className="text-red-700">{n.error}</p>}
+                  </div>
+                ))}
+                {state.outreachLogs.slice(0, 4).map((log) => (
                   <div
                     key={log.id}
                     className="p-3 rounded-xl bg-[var(--surface-canvas)] border border-[var(--border-hairline)] text-xs space-y-1"

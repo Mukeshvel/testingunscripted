@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { useEffect, useState } from 'react';
 import { PILL_COLOR_META } from '../data/demoData';
 import type {
   MealContext,
@@ -7,6 +7,39 @@ import type {
   TactileSymbol,
   TimeSlot,
 } from '../types/dosebridge';
+
+export const PackagePhoto: React.FC<{
+  src?: string;
+  alt: string;
+  shape: PillShape;
+  color: PillColor;
+  className?: string;
+  fallbackSize?: 'sm' | 'md' | 'lg' | 'xl';
+}> = ({ src, alt, shape, color, className = 'w-full h-56 object-cover rounded-2xl', fallbackSize = 'xl' }) => {
+  const [failed, setFailed] = useState(false);
+
+  useEffect(() => {
+    setFailed(false);
+  }, [src]);
+
+  if (!src || failed) {
+    return (
+      <div className="flex items-center justify-center w-full h-full min-h-[56px]">
+        <PillGraphic shape={shape} color={color} size={fallbackSize} />
+      </div>
+    );
+  }
+
+  return (
+    <img
+      src={src}
+      alt={alt}
+      referrerPolicy="no-referrer"
+      onError={() => setFailed(true)}
+      className={className}
+    />
+  );
+};
 
 interface PillGraphicProps {
   shape: PillShape;

@@ -1,32 +1,57 @@
 @import "tailwindcss";
+@custom-variant dark (&:where(.dark, .dark *));
 
 @layer base {
   :root {
     --font-display: 'Plus Jakarta Sans', system-ui, -apple-system, sans-serif;
     --font-sans: 'Public Sans', system-ui, -apple-system, sans-serif;
     --font-mono: 'JetBrains Mono', ui-monospace, SFMono-Regular, monospace;
-    --surface-canvas: #F7F9FB;
+    --surface-canvas: #F5F7FA;
     --surface-card: #FFFFFF;
-    --surface-subtle: #EEF3F6;
+    --surface-subtle: #EBF0F5;
     --ink-primary: #0F172A;
     --ink-secondary: #334155;
     --ink-muted: #475569;
-    --border-hairline: #DCE3EA;
+    --border-hairline: #D8E0EA;
     --accent-primary: #0D6E6E;
     --accent-primary-hover: #0A5656;
-    --accent-soft: #E6F4F3;
+    --accent-soft: #E3F3F2;
+    --status-warn-bg: #FEF6E6;
+    --status-warn-border: #F5C36D;
+    --status-warn-ink: #78350F;
+    --status-ok-bg: #EAF8F0;
+    --status-ok-border: #6EE7B7;
+    --status-ok-ink: #064E3B;
+    --status-danger-bg: #FEF0F0;
+    --status-danger-border: #FCA5A5;
+    --status-danger-ink: #7F1D1D;
   }
 
-  html {
-    font-family: var(--font-sans);
-    background-color: var(--surface-canvas);
-    color: var(--ink-primary);
-    -webkit-font-smoothing: antialiased;
-    -moz-osx-font-smoothing: grayscale;
+  html.dark {
+    --surface-canvas: #0B1118;
+    --surface-card: #121B26;
+    --surface-subtle: #1A2635;
+    --ink-primary: #F1F5F9;
+    --ink-secondary: #CBD5E1;
+    --ink-muted: #94A3B8;
+    --border-hairline: #283648;
+    --accent-primary: #14B8A6;
+    --accent-primary-hover: #0D9488;
+    --accent-soft: rgba(20, 184, 166, 0.14);
+    --status-warn-bg: rgba(245, 158, 11, 0.14);
+    --status-warn-border: rgba(245, 158, 11, 0.45);
+    --status-warn-ink: #FDE68A;
+    --status-ok-bg: rgba(16, 185, 129, 0.14);
+    --status-ok-border: rgba(16, 185, 129, 0.45);
+    --status-ok-ink: #A7F3D0;
+    --status-danger-bg: rgba(239, 68, 68, 0.15);
+    --status-danger-border: rgba(248, 113, 113, 0.45);
+    --status-danger-ink: #FECACA;
+    color-scheme: dark;
   }
 
   html.a11y-large-text {
-    font-size: 19px;
+    font-size: 18.5px;
   }
 
   html.a11y-high-contrast {
@@ -36,10 +61,28 @@
     --ink-primary: #000000;
     --ink-secondary: #0F172A;
     --ink-muted: #1E293B;
-    --border-hairline: #0F172A;
+    --border-hairline: #000000;
     --accent-primary: #0047AB;
     --accent-primary-hover: #003580;
     --accent-soft: #E0ECFF;
+    --status-warn-bg: #FEF3C7;
+    --status-warn-border: #92400E;
+    --status-warn-ink: #000000;
+    --status-ok-bg: #D1FAE5;
+    --status-ok-border: #065F46;
+    --status-ok-ink: #000000;
+    --status-danger-bg: #FEE2E2;
+    --status-danger-border: #991B1B;
+    --status-danger-ink: #000000;
+    color-scheme: light;
+  }
+
+  html {
+    font-family: var(--font-sans);
+    background-color: var(--surface-canvas);
+    color: var(--ink-primary);
+    -webkit-font-smoothing: antialiased;
+    -moz-osx-font-smoothing: grayscale;
   }
 
   h1, h2, h3, h4, .font-display {
@@ -66,6 +109,36 @@
 
 .pb-safe {
   padding-bottom: env(safe-area-inset-bottom, 0px);
+}
+
+@keyframes db-orb-breathe {
+  0%, 100% {
+    transform: scale(1);
+    opacity: 0.45;
+  }
+  50% {
+    transform: scale(1.09);
+    opacity: 0.85;
+  }
+}
+
+@keyframes db-orb-ripple {
+  0% {
+    transform: scale(0.92);
+    opacity: 0.75;
+  }
+  100% {
+    transform: scale(1.42);
+    opacity: 0;
+  }
+}
+
+.animate-orb-breathe {
+  animation: db-orb-breathe 3.2s ease-in-out infinite;
+}
+
+.animate-orb-ripple {
+  animation: db-orb-ripple 1.4s cubic-bezier(0.16, 1, 0.3, 1) infinite;
 }
 
 @media (prefers-reduced-motion: reduce) {

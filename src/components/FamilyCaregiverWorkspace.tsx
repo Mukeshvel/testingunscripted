@@ -5,15 +5,20 @@ import {
   Bot,
   Camera,
   Check,
+  Cloud,
+  Database,
   Download,
   FilePlus2,
+  FileText,
   History,
+  KeyRound,
   MessageSquarePlus,
   Phone,
   Play,
   Plus,
   RotateCcw,
   Send,
+  ShieldCheck,
   Sparkles,
   Star,
   ThumbsDown,
@@ -39,9 +44,17 @@ import {
 } from '../services/adaptiveEngine';
 import {
   extractPrescriptionFromServer,
+  fetchAdaptionDataset,
+  grantCaregiverConsent,
   inferPillAppearance,
   normalizeExtractedTiming,
+  pullStateFromCloud,
+  requestOtpCode,
+  syncStateToCloud,
+  verifyOtpCode,
+  type AdaptionDatasetExample,
   type ServerHealthStatus,
+  type ServerSchedulerSnapshot,
 } from '../services/prescriptionService';
 import { speakText } from '../services/speechService';
 import { buildCareSummaryText } from '../services/storageService';
@@ -59,7 +72,7 @@ import type {
   TactileSymbol,
   TimeSlot,
 } from '../types/dosebridge';
-import { PillGraphic } from './PillVisual';
+import { PackagePhoto, PillGraphic } from './PillVisual';
 
 interface FamilyCaregiverWorkspaceProps {
   state: DoseBridgeState;
@@ -67,6 +80,7 @@ interface FamilyCaregiverWorkspaceProps {
   scheduledToday: ScheduledDoseItem[];
   patientEvents: MedicationEvent[];
   serverHealth: ServerHealthStatus;
+  schedulerSnapshot: ServerSchedulerSnapshot | null;
   onSelectPatient: (patientId: string) => void;
   onOpenOnboarding: () => void;
   onSubmitPrescriptionDraft: (draft: PrescriptionDraft) => void;
@@ -93,6 +107,7 @@ interface FamilyCaregiverWorkspaceProps {
   onSetPrimaryContact: (contactId: string) => void;
   onDeleteContact: (contactId: string) => void;
   onAddNote: (note: CaregiverNote) => void;
+  onRestoreCloudState: (cloudState: DoseBridgeState) => void;
   onResetDemo: () => void;
   onSwitchToPatientView: () => void;
 }
@@ -116,6 +131,7 @@ export const FamilyCaregiverWorkspace: React.FC<FamilyCaregiverWorkspaceProps> =
   scheduledToday,
   patientEvents,
   serverHealth,
+  schedulerSnapshot,
   onSelectPatient,
   onOpenOnboarding,
   onSubmitPrescriptionDraft,
@@ -131,6 +147,7 @@ export const FamilyCaregiverWorkspace: React.FC<FamilyCaregiverWorkspaceProps> =
   onSetPrimaryContact,
   onDeleteContact,
   onAddNote,
+  onRestoreCloudState,
   onResetDemo,
   onSwitchToPatientView,
 }) => {
@@ -155,15 +172,29 @@ export const FamilyCaregiverWorkspace: React.FC<FamilyCaregiverWorkspaceProps> =
   const [manualInstructions, setManualInstructions] = useState('');
   const [manualSlots, setManualSlots] = useState<TimeSlot[]>(['morning']);
 
-  // Adaptive Lab State
+  // Adaptive Lab & Adaption Dataset State
   const [simPlan, setSimPlan] = useState<AdaptivePlanResponse | null>(null);
   const [simMedId, setSimMedId] = useState<string>(scheduledToday[0]?.medication.id ?? '');
+  const [datasetExamples, setDatasetExamples] = useState<AdaptionDatasetExample[]>([]);
+  const [datasetLoading, setDatasetLoading] = useState(false);
+  const [datasetError, setDatasetError] = useState('');
 
-  // Alerts / Contacts / Notes State
+  // Alerts / Contacts / Notes / Caregiver OTP Auth & Supabase Sync State
   const [newContactName, setNewContactName] = useState('');
   const [newContactRole, setNewContactRole] = useState('');
   const [newContactPhone, setNewContactPhone] = useState('');
   const [newNoteMsg, setNewNoteMsg] = useState('');
+  const [otpEmail, setOtpEmail] = useState('');
+  const [otpToken, setOtpToken] = useState('');
+  const [otpStatusMsg, setOtpStatusMsg] = useState('');
+  const [otpVerificationState, setOtpVerificationState] = useState<{
+    otpVerifiedOnly: boolean;
+    caregiverAuthorized: boolean;
+    authorizationReason: string;
+    email: string;
+  } | null>(null);
+  const [workspaceSyncKey, setWorkspaceSyncKey] = useState('default-demo-workspace');
+  const [syncStatusMsg, setSyncStatusMsg] = useState('');
 
   const patientAlerts = state.alerts.filter((a) => a.patientId === activePatient.id);
   const unreadAlerts = patientAlerts.filter((a) => !a.acknowledged).length;
@@ -172,9 +203,26 @@ export const FamilyCaregiverWorkspace: React.FC<FamilyCaregiverWorkspaceProps> =
     (m) => m.patientId === activePatient.id && m.approvalStatus === 'approved'
   );
 
-  const handleImageFile = (file: File) => {
-    if (!file.type.startsWith('image/')) {
-      setExtractionError('Please choose a JPEG, PNG, or WebP prescription photo.');
+  const handleLoadAdaptionDataset = async () => {
+    setDatasetLoading(true);
+    setDatasetError('');
+    try {
+      const res = await fetchAdaptionDataset();
+      setDatasetExamples(res.examples);
+    } catch (err) {
+      setDatasetError(
+        err instanceof Error ? err.message : 'Unable to load Adaption dataset.'
+      );
+    } finally {
+      setDatasetLoading(false);
+    }
+  };
+
+  const handlePrescriptionFile = (file: File) => {
+    const isImage = file.type.startsWith('image/');
+    const isPdf = file.type === 'application/pdf';
+    if (!isImage && !isPdf) {
+      setExtractionError('Please choose a JPEG, PNG, WebP image or a PDF document.');
       return;
     }
     setExtractionError('');
@@ -491,14 +539,27 @@ export const FamilyCaregiverWorkspace: React.FC<FamilyCaregiverWorkspaceProps> =
 
             <div className="rounded-2xl border border-[var(--border-hairline)] bg-[var(--surface-canvas)] overflow-hidden p-3">
               {rxImageUrl ? (
-                <img
-                  src={rxImageUrl}
-                  alt="Prescription preview"
-                  className="w-full max-h-72 object-contain rounded-xl bg-white"
-                />
+                rxImageUrl.startsWith('data:application/pdf') ? (
+                  <div className="h-48 flex flex-col items-center justify-center gap-2 text-center p-4 bg-[var(--surface-card)] rounded-xl border border-[var(--border-hairline)]">
+                    <FileText className="w-10 h-10 text-[var(--accent-primary)]" aria-hidden="true" />
+                    <div className="text-sm font-bold text-[var(--ink-primary)] truncate max-w-full">
+                      {rxFileName}
+                    </div>
+                    <div className="text-xs text-[var(--ink-muted)]">
+                      PDF Prescription loaded for Gemini server extraction
+                    </div>
+                  </div>
+                ) : (
+                  <img
+                    src={rxImageUrl}
+                    alt="Prescription preview"
+                    referrerPolicy="no-referrer"
+                    className="w-full max-h-72 object-contain rounded-xl bg-white"
+                  />
+                )
               ) : (
                 <div className="h-48 flex items-center justify-center text-sm text-[var(--ink-muted)]">
-                  No prescription image selected
+                  No prescription image or PDF selected
                 </div>
               )}
             </div>
@@ -506,12 +567,11 @@ export const FamilyCaregiverWorkspace: React.FC<FamilyCaregiverWorkspaceProps> =
             <input
               ref={fileInputRef}
               type="file"
-              accept="image/*"
-              capture="environment"
+              accept="image/*,application/pdf"
               className="sr-only"
               onChange={(e) => {
                 const f = e.target.files?.[0];
-                if (f) handleImageFile(f);
+                if (f) handlePrescriptionFile(f);
               }}
             />
 
@@ -522,7 +582,7 @@ export const FamilyCaregiverWorkspace: React.FC<FamilyCaregiverWorkspaceProps> =
                 className="min-h-[44px] px-3 py-2 rounded-xl border border-[var(--border-hairline)] bg-[var(--surface-canvas)] hover:bg-[var(--surface-subtle)] text-sm font-semibold inline-flex items-center justify-center gap-2"
               >
                 <Upload className="w-4 h-4" aria-hidden="true" />
-                <span>Upload / Camera</span>
+                <span>Upload Image / PDF</span>
               </button>
 
               <button
@@ -556,7 +616,7 @@ export const FamilyCaregiverWorkspace: React.FC<FamilyCaregiverWorkspaceProps> =
                   type="button"
                   disabled={extracting}
                   onClick={() => handleRunMockExtract('clinic-tamil-rx')}
-                  className="min-h-[42px] px-3 py-2 rounded-xl border border-[var(--border-hairline)] bg-[var(--surface-subtle)] hover:bg-slate-200 text-xs font-semibold"
+                  className="min-h-[42px] px-3 py-2 rounded-xl border border-[var(--border-hairline)] bg-[var(--surface-subtle)] hover:border-[var(--accent-primary)] text-xs font-semibold text-[var(--ink-primary)]"
                 >
                   Mock Extract: Clinic Rx
                 </button>
@@ -564,7 +624,7 @@ export const FamilyCaregiverWorkspace: React.FC<FamilyCaregiverWorkspaceProps> =
                   type="button"
                   disabled={extracting}
                   onClick={() => handleRunMockExtract('handwritten-unclear-rx')}
-                  className="min-h-[42px] px-3 py-2 rounded-xl border border-amber-300 bg-amber-50 hover:bg-amber-100 text-xs font-semibold text-amber-950"
+                  className="min-h-[42px] px-3 py-2 rounded-xl border border-[var(--status-warn-border)] bg-[var(--status-warn-bg)] text-xs font-semibold text-[var(--status-warn-ink)]"
                 >
                   Mock Extract: Unclear Rx
                 </button>
@@ -574,10 +634,20 @@ export const FamilyCaregiverWorkspace: React.FC<FamilyCaregiverWorkspaceProps> =
             {extractionError && (
               <div
                 role="alert"
-                className="p-3.5 rounded-xl bg-amber-50 border border-amber-300 text-xs text-amber-950 flex items-start gap-2"
+                className="p-3.5 rounded-xl bg-[var(--status-warn-bg)] border border-[var(--status-warn-border)] text-xs text-[var(--status-warn-ink)] space-y-2"
               >
-                <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" aria-hidden="true" />
-                <span>{extractionError}</span>
+                <div className="flex items-start gap-2">
+                  <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" aria-hidden="true" />
+                  <span>{extractionError}</span>
+                </div>
+                <button
+                  type="button"
+                  onClick={handleRunGeminiExtract}
+                  disabled={extracting || !rxImageUrl}
+                  className="px-3 py-1.5 rounded-lg bg-[var(--surface-card)] border border-[var(--border-hairline)] text-xs font-semibold text-[var(--ink-primary)]"
+                >
+                  Retry Extraction
+                </button>
               </div>
             )}
           </section>
@@ -586,7 +656,7 @@ export const FamilyCaregiverWorkspace: React.FC<FamilyCaregiverWorkspaceProps> =
           <section className="lg:col-span-7 bg-[var(--surface-card)] border border-[var(--border-hairline)] rounded-3xl p-5 sm:p-6 space-y-5">
             <div className="flex items-center justify-between gap-2">
               <h2 className="font-display text-xl font-bold">
-                Extracted & Manual Medications ({draftItems.length})
+                Extracted &amp; Manual Medications ({draftItems.length})
               </h2>
               <span className="text-xs font-semibold text-[var(--ink-muted)]">
                 Requires Support verification before patient plan
@@ -596,7 +666,7 @@ export const FamilyCaregiverWorkspace: React.FC<FamilyCaregiverWorkspaceProps> =
             {submitSuccessMsg && (
               <div
                 role="status"
-                className="p-4 rounded-2xl bg-emerald-50 border border-emerald-300 text-emerald-950 text-sm font-semibold flex items-center gap-2"
+                className="p-4 rounded-2xl bg-[var(--status-ok-bg)] border border-[var(--status-ok-border)] text-[var(--status-ok-ink)] text-sm font-semibold flex items-center gap-2"
               >
                 <Check className="w-5 h-5 shrink-0" aria-hidden="true" />
                 <span>{submitSuccessMsg}</span>
@@ -638,7 +708,7 @@ export const FamilyCaregiverWorkspace: React.FC<FamilyCaregiverWorkspaceProps> =
                     </div>
 
                     {(item.uncertainFields.length > 0 || item.missingFields.length > 0) && (
-                      <div className="p-2.5 rounded-xl bg-amber-50 border border-amber-300 text-xs text-amber-950">
+                      <div className="p-2.5 rounded-xl bg-[var(--status-warn-bg)] border border-[var(--status-warn-border)] text-xs text-[var(--status-warn-ink)]">
                         {item.uncertainFields.length > 0 && (
                           <div>Uncertain: {item.uncertainFields.join(', ')}</div>
                         )}
@@ -767,9 +837,14 @@ export const FamilyCaregiverWorkspace: React.FC<FamilyCaregiverWorkspaceProps> =
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
           {/* Approved Daily Schedule */}
           <section className="lg:col-span-7 bg-[var(--surface-card)] border border-[var(--border-hairline)] rounded-3xl p-5 sm:p-6 space-y-4">
-            <h2 className="font-display text-xl font-bold">
-              Approved Daily Medication Plan ({scheduledToday.length} Doses Today)
-            </h2>
+            <div>
+              <h2 className="font-display text-xl font-bold">
+                Approved Daily Medication Plan ({scheduledToday.length} Doses Today)
+              </h2>
+              <p className="text-xs text-[var(--ink-muted)] mt-1">
+                Confirmations reflect reported intake (not clinically verified ingestion); unconfirmed events remain pending follow-up rather than assumed missed.
+              </p>
+            </div>
 
             <div className="space-y-3">
               {scheduledToday.map((item) => (
@@ -778,19 +853,16 @@ export const FamilyCaregiverWorkspace: React.FC<FamilyCaregiverWorkspaceProps> =
                   className="p-4 rounded-2xl border border-[var(--border-hairline)] bg-[var(--surface-canvas)] flex flex-col sm:flex-row sm:items-center justify-between gap-3"
                 >
                   <div className="flex items-center gap-3.5 min-w-0">
-                    {item.medication.packageImageUrl ? (
-                      <img
+                    <div className="w-14 h-14 rounded-xl overflow-hidden border border-[var(--border-hairline)] bg-[var(--surface-subtle)] shrink-0 flex items-center justify-center">
+                      <PackagePhoto
                         src={item.medication.packageImageUrl}
                         alt={item.medication.name}
-                        className="w-14 h-14 rounded-xl object-cover border border-[var(--border-hairline)] shrink-0"
-                      />
-                    ) : (
-                      <PillGraphic
                         shape={item.medication.shape}
                         color={item.medication.color}
-                        size="md"
+                        className="w-14 h-14 object-cover"
+                        fallbackSize="md"
                       />
-                    )}
+                    </div>
                     <div className="min-w-0">
                       <div className="font-display font-bold truncate">
                         {item.medication.name} · {item.medication.strength}
@@ -833,11 +905,11 @@ export const FamilyCaregiverWorkspace: React.FC<FamilyCaregiverWorkspaceProps> =
                         <span
                           className={`text-xs font-bold px-3 py-1.5 rounded-xl ${
                             item.status === 'taken'
-                              ? 'bg-emerald-100 text-emerald-900'
-                              : 'bg-amber-100 text-amber-900'
+                              ? 'bg-[var(--status-ok-bg)] text-[var(--status-ok-ink)]'
+                              : 'bg-[var(--status-warn-bg)] text-[var(--status-warn-ink)]'
                           }`}
                         >
-                          {item.status === 'taken' ? 'Confirmed' : 'Skipped'}
+                          {item.status === 'taken' ? 'Reported Taken' : 'Skipped'}
                         </span>
                         <button
                           type="button"
@@ -870,7 +942,7 @@ export const FamilyCaregiverWorkspace: React.FC<FamilyCaregiverWorkspaceProps> =
                 aria-pressed={state.acceleratedDemoMode}
                 className={`min-h-[38px] px-3 py-1 rounded-xl text-xs font-bold border inline-flex items-center gap-1.5 ${
                   state.acceleratedDemoMode
-                    ? 'bg-amber-100 border-amber-600 text-amber-950'
+                    ? 'bg-[var(--status-warn-bg)] border-[var(--status-warn-border)] text-[var(--status-warn-ink)]'
                     : 'bg-[var(--surface-canvas)] border-[var(--border-hairline)]'
                 }`}
               >
@@ -921,18 +993,61 @@ export const FamilyCaregiverWorkspace: React.FC<FamilyCaregiverWorkspaceProps> =
                   <span
                     className={`font-bold px-2.5 py-1 rounded-lg uppercase ${
                       ev.status === 'confirmed'
-                        ? 'bg-emerald-100 text-emerald-900'
+                        ? 'bg-[var(--status-ok-bg)] text-[var(--status-ok-ink)]'
                         : ev.status === 'escalated' || ev.status === 'unconfirmed'
-                        ? 'bg-red-100 text-red-900'
+                        ? 'bg-[var(--status-danger-bg)] text-[var(--status-danger-ink)]'
                         : ev.status === 'reminded' || ev.status === 'due'
-                        ? 'bg-amber-100 text-amber-950'
-                        : 'bg-slate-200 text-slate-900'
+                        ? 'bg-[var(--status-warn-bg)] text-[var(--status-warn-ink)]'
+                        : 'bg-[var(--surface-subtle)] text-[var(--ink-primary)]'
                     }`}
                   >
                     {ev.status}
                   </span>
                 </div>
               ))}
+            </div>
+
+            {/* Live Server-Side Scheduler & Delivery Status */}
+            <div className="pt-3 border-t border-[var(--border-hairline)] space-y-2 text-xs">
+              <div className="flex items-center justify-between font-semibold">
+                <span>Node.js Server Scheduler</span>
+                <span className={schedulerSnapshot?.running ? 'text-[var(--status-ok-ink)]' : 'text-[var(--ink-muted)]'}>
+                  {schedulerSnapshot?.running ? 'Active (Background)' : 'Connecting…'}
+                </span>
+              </div>
+              {schedulerSnapshot?.lastTickAt && (
+                <div className="text-[var(--ink-muted)] tabular-nums">
+                  Last background check: {new Date(schedulerSnapshot.lastTickAt).toLocaleTimeString()}
+                </div>
+              )}
+              {schedulerSnapshot && schedulerSnapshot.notifications.length > 0 && (
+                <div className="space-y-1.5 max-h-40 overflow-y-auto pt-1">
+                  {schedulerSnapshot.notifications.slice(0, 4).map((n) => (
+                    <div
+                      key={n.id}
+                      className="p-2.5 rounded-xl bg-[var(--surface-canvas)] border border-[var(--border-hairline)] flex items-start justify-between gap-2"
+                    >
+                      <div className="min-w-0">
+                        <div className="font-semibold uppercase">
+                          {n.channel} · {n.recipient}
+                        </div>
+                        <div className="text-[var(--ink-muted)] truncate">{n.message}</div>
+                      </div>
+                      <span
+                        className={`shrink-0 px-2 py-0.5 rounded-md font-bold uppercase ${
+                          n.status === 'delivered_real'
+                            ? 'bg-[var(--status-ok-bg)] text-[var(--status-ok-ink)]'
+                            : n.status === 'delivery_failed'
+                            ? 'bg-[var(--status-danger-bg)] text-[var(--status-danger-ink)]'
+                            : 'bg-[var(--status-warn-bg)] text-[var(--status-warn-ink)]'
+                        }`}
+                      >
+                        {n.status.replace('_', ' ')}
+                      </span>
+                    </div>
+                  ))}
+                </div>
+              )}
             </div>
           </aside>
         </div>
@@ -1121,6 +1236,83 @@ export const FamilyCaregiverWorkspace: React.FC<FamilyCaregiverWorkspaceProps> =
                 )}
               </div>
             </section>
+
+            {/* Adaption Policy Model & Reviewed Synthetic Training Dataset */}
+            <section className="bg-[var(--surface-card)] border border-[var(--border-hairline)] rounded-3xl p-5 sm:p-6 space-y-3">
+              <div className="flex items-center justify-between gap-2">
+                <h2 className="font-display text-lg font-bold">
+                  Adaption Policy & Dataset
+                </h2>
+                <span className="text-xs font-semibold text-[var(--accent-primary)]">
+                  {serverHealth.integrations?.adaption.endpointConfigured
+                    ? 'Live Endpoint'
+                    : 'Deterministic Fallback'}
+                </span>
+              </div>
+              <p className="text-xs text-[var(--ink-muted)]">
+                Reviewed synthetic dataset ({serverHealth.integrations?.adaption.datasetSize ?? 15} examples across 10 barrier/language categories in English, Tamil, and mixed Tamil-English) ready for Barrier-to-Assistance policy training & evaluation.
+              </p>
+
+              <div className="flex flex-wrap gap-2">
+                <button
+                  type="button"
+                  onClick={handleLoadAdaptionDataset}
+                  disabled={datasetLoading}
+                  className="min-h-[40px] px-3 py-1.5 rounded-xl border border-[var(--border-hairline)] bg-[var(--surface-canvas)] hover:bg-[var(--surface-subtle)] text-xs font-semibold"
+                >
+                  {datasetLoading ? 'Loading…' : `Preview Examples (${datasetExamples.length || '15'})`}
+                </button>
+                <a
+                  href="/api/adaption/dataset?format=jsonl"
+                  download
+                  className="min-h-[40px] px-3 py-1.5 rounded-xl bg-[var(--accent-primary)] text-white text-xs font-semibold inline-flex items-center gap-1.5"
+                >
+                  <Download className="w-3.5 h-3.5" aria-hidden="true" />
+                  <span>JSONL</span>
+                </a>
+                <a
+                  href="/api/adaption/dataset?format=csv"
+                  download
+                  className="min-h-[40px] px-3 py-1.5 rounded-xl border border-[var(--border-hairline)] bg-[var(--surface-canvas)] text-xs font-semibold inline-flex items-center gap-1.5"
+                >
+                  <Download className="w-3.5 h-3.5" aria-hidden="true" />
+                  <span>CSV</span>
+                </a>
+              </div>
+
+              {datasetError && (
+                <div className="p-2.5 rounded-xl bg-[var(--status-warn-bg)] border border-[var(--status-warn-border)] text-xs text-[var(--status-warn-ink)] flex items-center justify-between gap-2">
+                  <span>{datasetError}</span>
+                  <button
+                    type="button"
+                    onClick={handleLoadAdaptionDataset}
+                    className="font-semibold underline shrink-0"
+                  >
+                    Retry
+                  </button>
+                </div>
+              )}
+
+              {datasetExamples.length > 0 && (
+                <div className="space-y-2 max-h-56 overflow-y-auto pt-2 border-t border-[var(--border-hairline)]">
+                  {datasetExamples.map((ex) => (
+                    <div
+                      key={ex.id}
+                      className="p-2.5 rounded-xl bg-[var(--surface-canvas)] border border-[var(--border-hairline)] text-xs space-y-1"
+                    >
+                      <div className="flex items-center justify-between font-semibold">
+                        <span>{ex.category.replace(/_/g, ' ')}</span>
+                        <span className="uppercase text-[var(--accent-primary)]">{ex.language}</span>
+                      </div>
+                      <div className="text-[var(--ink-primary)]">&ldquo;{ex.utterance}&rdquo;</div>
+                      <div className="text-[var(--ink-muted)]">
+                        {ex.expectedBarrier} → {METHOD_LABELS[ex.expectedAssistanceMethod]}
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </section>
           </aside>
         </div>
       )}
@@ -1143,8 +1335,8 @@ export const FamilyCaregiverWorkspace: React.FC<FamilyCaregiverWorkspaceProps> =
                       alert.acknowledged
                         ? 'border-[var(--border-hairline)] bg-[var(--surface-canvas)] opacity-75'
                         : alert.severity === 'urgent'
-                        ? 'border-red-300 bg-red-50'
-                        : 'border-amber-300 bg-amber-50'
+                        ? 'border-[var(--status-danger-border)] bg-[var(--status-danger-bg)] text-[var(--status-danger-ink)]'
+                        : 'border-[var(--status-warn-border)] bg-[var(--status-warn-bg)] text-[var(--status-warn-ink)]'
                     }`}
                   >
                     <div className="flex items-center justify-between text-xs font-bold">
@@ -1161,7 +1353,7 @@ export const FamilyCaregiverWorkspace: React.FC<FamilyCaregiverWorkspaceProps> =
                       <button
                         type="button"
                         onClick={() => onAcknowledgeAlert(alert.id)}
-                        className="min-h-[38px] px-3 py-1.5 rounded-xl bg-white border border-[var(--border-hairline)] text-xs font-semibold"
+                        className="min-h-[38px] px-3 py-1.5 rounded-xl bg-[var(--surface-card)] text-[var(--ink-primary)] border border-[var(--border-hairline)] text-xs font-semibold"
                       >
                         Acknowledge Alert
                       </button>
@@ -1314,14 +1506,203 @@ export const FamilyCaregiverWorkspace: React.FC<FamilyCaregiverWorkspaceProps> =
               </button>
             </section>
 
+            {/* Caregiver OTP Auth & Explicit Patient Consent */}
             <section className="bg-[var(--surface-card)] border border-[var(--border-hairline)] rounded-3xl p-5 sm:p-6 space-y-3">
-              <h2 className="font-display text-lg font-bold">
-                Local Demonstration Storage & Export
-              </h2>
+              <div className="flex items-center justify-between gap-2">
+                <div className="flex items-center gap-2">
+                  <KeyRound className="w-4 h-4 text-[var(--accent-primary)]" aria-hidden="true" />
+                  <h2 className="font-display text-lg font-bold">
+                    Caregiver OTP & Patient Consent
+                  </h2>
+                </div>
+                <span className="text-xs font-semibold text-[var(--ink-muted)]">
+                  {serverHealth.integrations?.supabase.configured ? 'Supabase Auth' : 'Local Demo Auth'}
+                </span>
+              </div>
               <p className="text-xs text-[var(--ink-muted)]">
-                All demonstration records persist locally in browser localStorage across refreshes. Cross-device database sync is reserved for a future production release.
+                OTP login verifies your identity only. Access to {activePatient.name}&apos;s data strictly requires a separate patient consent record.
               </p>
-              <div className="flex flex-col sm:flex-row gap-2.5">
+
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                <input
+                  type="email"
+                  value={otpEmail}
+                  onChange={(e) => setOtpEmail(e.target.value)}
+                  placeholder="Caregiver email"
+                  className="sm:col-span-2 min-h-[42px] px-3 rounded-xl border border-[var(--border-hairline)] bg-[var(--surface-canvas)] text-sm"
+                />
+                <button
+                  type="button"
+                  onClick={async () => {
+                    try {
+                      const res = await requestOtpCode(otpEmail);
+                      setOtpStatusMsg(
+                        res.demoOtpCode
+                          ? `${res.message} (Demo OTP: ${res.demoOtpCode})`
+                          : res.message
+                      );
+                    } catch (err) {
+                      setOtpStatusMsg(err instanceof Error ? err.message : 'OTP request failed');
+                    }
+                  }}
+                  className="min-h-[42px] px-3 rounded-xl bg-[var(--accent-primary)] text-white text-xs font-semibold"
+                >
+                  Send OTP
+                </button>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                <input
+                  type="text"
+                  value={otpToken}
+                  onChange={(e) => setOtpToken(e.target.value)}
+                  placeholder="6-digit OTP code"
+                  className="sm:col-span-2 min-h-[42px] px-3 rounded-xl border border-[var(--border-hairline)] bg-[var(--surface-canvas)] text-sm font-mono-tabular"
+                />
+                <button
+                  type="button"
+                  onClick={async () => {
+                    try {
+                      const res = await verifyOtpCode({
+                        email: otpEmail,
+                        token: otpToken,
+                        requestedPatientId: activePatient.id,
+                      });
+                      setOtpVerificationState(res);
+                      setOtpStatusMsg(res.authorizationReason);
+                    } catch (err) {
+                      setOtpStatusMsg(err instanceof Error ? err.message : 'OTP verification failed');
+                    }
+                  }}
+                  className="min-h-[42px] px-3 rounded-xl border border-[var(--border-hairline)] bg-[var(--surface-subtle)] text-xs font-semibold"
+                >
+                  Verify & Check Consent
+                </button>
+              </div>
+
+              {otpStatusMsg && (
+                <div className="p-3 rounded-xl bg-[var(--surface-canvas)] border border-[var(--border-hairline)] text-xs text-[var(--ink-secondary)] space-y-2">
+                  <div>{otpStatusMsg}</div>
+                  {otpVerificationState && (
+                    <div className="flex flex-wrap items-center gap-2">
+                      <span className="px-2 py-0.5 rounded-md bg-[var(--status-ok-bg)] text-[var(--status-ok-ink)] font-semibold">
+                        OTP Verified: Yes
+                      </span>
+                      <span
+                        className={`px-2 py-0.5 rounded-md font-semibold ${
+                          otpVerificationState.caregiverAuthorized
+                            ? 'bg-[var(--status-ok-bg)] text-[var(--status-ok-ink)]'
+                            : 'bg-[var(--status-warn-bg)] text-[var(--status-warn-ink)]'
+                        }`}
+                      >
+                        Patient Consent: {otpVerificationState.caregiverAuthorized ? 'Granted' : 'Not Granted'}
+                      </span>
+                      {!otpVerificationState.caregiverAuthorized && (
+                        <button
+                          type="button"
+                          onClick={async () => {
+                            await grantCaregiverConsent({
+                              email: otpVerificationState.email,
+                              patientId: activePatient.id,
+                            });
+                            setOtpVerificationState({
+                              ...otpVerificationState,
+                              caregiverAuthorized: true,
+                              authorizationReason: `Explicit patient consent granted for ${otpVerificationState.email}.`,
+                            });
+                            setOtpStatusMsg(
+                              `Explicit patient consent recorded for ${otpVerificationState.email}.`
+                            );
+                          }}
+                          className="px-2.5 py-1 rounded-lg bg-[var(--accent-primary)] text-white font-semibold"
+                        >
+                          Grant Patient Consent
+                        </button>
+                      )}
+                    </div>
+                  )}
+                </div>
+              )}
+            </section>
+
+            {/* Persistence, Supabase Cloud Sync & Care Export */}
+            <section className="bg-[var(--surface-card)] border border-[var(--border-hairline)] rounded-3xl p-5 sm:p-6 space-y-3">
+              <div className="flex items-center justify-between gap-2">
+                <div className="flex items-center gap-2">
+                  <Database className="w-4 h-4 text-[var(--accent-primary)]" aria-hidden="true" />
+                  <h2 className="font-display text-lg font-bold">
+                    Persistence &amp; Supabase Sync
+                  </h2>
+                </div>
+                <span className="text-xs font-semibold text-[var(--ink-muted)]">
+                  {serverHealth.integrations?.supabase.configured
+                    ? 'Supabase Connected'
+                    : 'LocalStorage Mode'}
+                </span>
+              </div>
+              <p className="text-xs text-[var(--ink-muted)]">
+                Records always persist locally in browser localStorage. When Supabase credentials are configured, push or pull snapshots across devices cleanly.
+              </p>
+
+              <div className="flex flex-wrap gap-2">
+                <input
+                  type="text"
+                  value={workspaceSyncKey}
+                  onChange={(e) => setWorkspaceSyncKey(e.target.value)}
+                  aria-label="Cloud workspace sync key"
+                  className="flex-1 min-w-[160px] min-h-[40px] px-3 rounded-xl border border-[var(--border-hairline)] bg-[var(--surface-canvas)] text-xs font-mono-tabular"
+                />
+                <button
+                  type="button"
+                  onClick={async () => {
+                    try {
+                      const res = await syncStateToCloud(workspaceSyncKey, state);
+                      setSyncStatusMsg(
+                        res.mode === 'supabase'
+                          ? `Synced to Supabase (${new Date(res.updatedAt).toLocaleTimeString()})`
+                          : 'Supabase not configured on server; local snapshot retained.'
+                      );
+                    } catch (err) {
+                      setSyncStatusMsg(err instanceof Error ? err.message : 'Sync failed');
+                    }
+                  }}
+                  className="min-h-[40px] px-3 rounded-xl bg-[var(--accent-primary)] text-white text-xs font-semibold inline-flex items-center gap-1.5"
+                >
+                  <Cloud className="w-3.5 h-3.5" aria-hidden="true" />
+                  <span>Push Sync</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={async () => {
+                    try {
+                      const res = await pullStateFromCloud(workspaceSyncKey);
+                      if (res.found && res.stateJson) {
+                        onRestoreCloudState(res.stateJson as DoseBridgeState);
+                        setSyncStatusMsg('Pulled workspace snapshot from Supabase.');
+                      } else {
+                        setSyncStatusMsg(
+                          res.mode === 'supabase'
+                            ? 'No cloud snapshot found for that key yet.'
+                            : 'Supabase not configured; keeping local storage.'
+                        );
+                      }
+                    } catch (err) {
+                      setSyncStatusMsg(err instanceof Error ? err.message : 'Pull failed');
+                    }
+                  }}
+                  className="min-h-[40px] px-3 rounded-xl border border-[var(--border-hairline)] bg-[var(--surface-canvas)] text-xs font-semibold inline-flex items-center gap-1.5"
+                >
+                  <ShieldCheck className="w-3.5 h-3.5" aria-hidden="true" />
+                  <span>Pull Cloud</span>
+                </button>
+              </div>
+              {syncStatusMsg && (
+                <div className="text-xs font-medium text-[var(--accent-primary)]">
+                  {syncStatusMsg}
+                </div>
+              )}
+
+              <div className="flex flex-col sm:flex-row gap-2.5 pt-2 border-t border-[var(--border-hairline)]">
                 <button
                   type="button"
                   onClick={handleDownloadCareSummary}
@@ -1333,7 +1714,7 @@ export const FamilyCaregiverWorkspace: React.FC<FamilyCaregiverWorkspaceProps> =
                 <button
                   type="button"
                   onClick={onResetDemo}
-                  className="flex-1 min-h-[44px] px-4 py-2 rounded-xl border border-amber-300 bg-amber-50 text-amber-950 text-sm font-semibold inline-flex items-center justify-center gap-2"
+                  className="flex-1 min-h-[44px] px-4 py-2 rounded-xl border border-[var(--status-warn-border)] bg-[var(--status-warn-bg)] text-[var(--status-warn-ink)] text-sm font-semibold inline-flex items-center justify-center gap-2"
                 >
                   <RotateCcw className="w-4 h-4" aria-hidden="true" />
                   <span>Reset Demo Data</span>

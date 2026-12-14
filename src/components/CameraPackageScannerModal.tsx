@@ -12,7 +12,7 @@ import {
 import { identifyPackageWithServer } from '../services/prescriptionService';
 import { speakText } from '../services/speechService';
 import type { Medication, SpeechLanguage, SpeechSpeed } from '../types/dosebridge';
-import { PillGraphic, TactileSymbolBadge } from './PillVisual';
+import { PackagePhoto, TactileSymbolBadge } from './PillVisual';
 
 interface CameraPackageScannerModalProps {
   open: boolean;
@@ -50,6 +50,7 @@ export const CameraPackageScannerModal: React.FC<CameraPackageScannerModalProps>
     candidateName: string;
     confidence: string;
     visualCues: string;
+    ocrText?: string;
     requiresHumanAssistance: boolean;
     sourceLabel: string;
   } | null>(null);
@@ -169,8 +170,9 @@ export const CameraPackageScannerModal: React.FC<CameraPackageScannerModalProps>
         candidateName: result.candidateName || 'Unknown Package',
         confidence: result.confidence,
         visualCues: result.visualCues,
+        ocrText: result.ocrText,
         requiresHumanAssistance: result.requiresHumanAssistance || !matched,
-        sourceLabel: 'Gemini Vision Candidate Match',
+        sourceLabel: 'Gemini Vision OCR & Candidate Match',
       });
 
       speakText(
@@ -261,6 +263,7 @@ export const CameraPackageScannerModal: React.FC<CameraPackageScannerModalProps>
             <img
               src={capturedImage}
               alt="Captured medicine package"
+              referrerPolicy="no-referrer"
               className="w-full max-h-64 object-contain bg-black"
             />
           ) : cameraActive ? (
@@ -349,7 +352,7 @@ export const CameraPackageScannerModal: React.FC<CameraPackageScannerModalProps>
         )}
 
         {apiError && !zeroTextMode && (
-          <div className="p-4 rounded-2xl bg-amber-50 border border-amber-300 text-sm text-amber-950 flex items-start gap-2.5">
+          <div className="p-4 rounded-2xl bg-[var(--status-warn-bg)] border border-[var(--status-warn-border)] text-sm text-[var(--status-warn-ink)] flex items-start gap-2.5">
             <AlertTriangle className="w-5 h-5 shrink-0 mt-0.5" aria-hidden="true" />
             <span>{apiError}</span>
           </div>
@@ -368,6 +371,11 @@ export const CameraPackageScannerModal: React.FC<CameraPackageScannerModalProps>
                 <p className="text-sm text-[var(--ink-secondary)] mt-1">
                   {candidateMatch.visualCues}
                 </p>
+                {candidateMatch.ocrText && (
+                  <p className="text-xs font-mono-tabular text-[var(--ink-muted)] mt-1.5 bg-[var(--surface-canvas)] px-2.5 py-1.5 rounded-lg border border-[var(--border-hairline)]">
+                    OCR: {candidateMatch.ocrText}
+                  </p>
+                )}
               </div>
             )}
 
@@ -424,17 +432,14 @@ export const CameraPackageScannerModal: React.FC<CameraPackageScannerModalProps>
                 aria-label={`Select confirmed package for ${med.name}`}
                 className="p-2.5 rounded-2xl border border-[var(--border-hairline)] bg-[var(--surface-canvas)] hover:border-[var(--accent-primary)] flex flex-col items-center gap-2 transition-colors"
               >
-                {med.packageImageUrl ? (
-                  <img
-                    src={med.packageImageUrl}
-                    alt={med.name}
-                    className="w-full h-24 object-cover rounded-xl"
-                  />
-                ) : (
-                  <div className="w-full h-24 rounded-xl bg-[var(--surface-subtle)] flex items-center justify-center">
-                    <PillGraphic shape={med.shape} color={med.color} size="lg" />
-                  </div>
-                )}
+                <PackagePhoto
+                  src={med.packageImageUrl}
+                  alt={med.name}
+                  shape={med.shape}
+                  color={med.color}
+                  className="w-full h-24 object-cover rounded-xl"
+                  fallbackSize="lg"
+                />
                 <div className="flex items-center gap-2">
                   <TactileSymbolBadge symbol={med.tactileSymbol} size="sm" />
                   {!zeroTextMode && (

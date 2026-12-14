@@ -1,4 +1,6 @@
-export type WorkspaceRole = 'patient' | 'family' | 'support';
+export type WorkspaceRole = 'patient' | 'family' | 'demo' | 'support';
+
+export type ThemeMode = 'light' | 'dark' | 'high_contrast';
 
 export type SpeechLanguage = 'en' | 'ta';
 

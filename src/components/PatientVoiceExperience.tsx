@@ -1,9 +1,11 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   BellRing,
   Camera,
   Check,
   CheckCheck,
+  ChevronLeft,
+  ChevronRight,
   Contrast,
   Eye,
   Headphones,
@@ -14,6 +16,7 @@ import {
   PackageX,
   PhoneCall,
   PhoneForwarded,
+  RotateCw,
   ShieldAlert,
   Sparkles,
   Square,
@@ -28,9 +31,14 @@ import {
   type AdaptivePlanResponse,
 } from '../services/adaptiveEngine';
 import {
+  converseWithMedicationAgent,
+  type AgentTurnResponse,
+} from '../services/prescriptionService';
+import {
   composeDoseSpokenText,
   inspectVoiceCapabilities,
   playAccessibleChime,
+  recordAndTranscribeWithServer,
   speakText,
   stopSpeaking,
   triggerHapticCue,
@@ -40,6 +48,7 @@ import type {
   CaregiverContact,
   DoseLog,
   Medication,
+  MedicationEvent,
   PatientProfile,
   ScheduledDoseItem,
 } from '../types/dosebridge';
@@ -47,7 +56,7 @@ import { CameraPackageScannerModal } from './CameraPackageScannerModal';
 import {
   AnimatedDoseGuide,
   MealIllustration,
-  PillGraphic,
+  PackagePhoto,
   TactileSymbolBadge,
   TimeIllustration,
 } from './PillVisual';
@@ -58,6 +67,7 @@ interface PatientVoiceExperienceProps {
   scheduledToday: ScheduledDoseItem[];
   nextDueDose: ScheduledDoseItem | null;
   todayLogs: DoseLog[];
+  todayEvents: MedicationEvent[];
   activeReminderDoseKey: string | null;
   onConfirmDose: (dose: ScheduledDoseItem) => { duplicateBlocked: boolean };
   onToggleHighContrast: () => void;
@@ -76,6 +86,10 @@ interface PatientVoiceExperienceProps {
     type: 'unknown_package' | 'supply_missing' | 'patient_confusion',
     summary: string
   ) => void;
+  onAgentStateMutations?: (
+    mutations: AgentTurnResponse['stateMutations'],
+    activeDose: ScheduledDoseItem | null
+  ) => void;
 }
 
 export const PatientVoiceExperience: React.FC<PatientVoiceExperienceProps> = ({
@@ -84,6 +98,7 @@ export const PatientVoiceExperience: React.FC<PatientVoiceExperienceProps> = ({
   scheduledToday,
   nextDueDose,
   todayLogs,
+  todayEvents,
   activeReminderDoseKey,
   onConfirmDose,
   onToggleHighContrast,
@@ -91,15 +106,22 @@ export const PatientVoiceExperience: React.FC<PatientVoiceExperienceProps> = ({
   onToggleLanguage,
   onRecordAdaptation,
   onEscalateToSupport,
+  onAgentStateMutations,
 }) => {
   const [selectedDoseKey, setSelectedDoseKey] = useState<string | null>(null);
   const [isSpeaking, setIsSpeaking] = useState(false);
+  const [autoplayBlocked, setAutoplayBlocked] = useState(false);
   const [micListening, setMicListening] = useState(false);
+  const [agentBusy, setAgentBusy] = useState(false);
   const [duplicateAlertActive, setDuplicateAlertActive] = useState(false);
   const [justConfirmed, setJustConfirmed] = useState(false);
   const [scannerOpen, setScannerOpen] = useState(false);
   const [activePlan, setActivePlan] = useState<AdaptivePlanResponse | null>(null);
   const [liveAnnouncement, setLiveAnnouncement] = useState('');
+  const [conversationHistory, setConversationHistory] = useState<
+    Array<{ role: 'user' | 'assistant'; text: string }>
+  >([]);
+  const lastSpokenRef = useRef<{ en: string; ta: string; cacheKey?: string } | null>(null);
 
   const activeDose =
     (selectedDoseKey
@@ -122,11 +144,41 @@ export const PatientVoiceExperience: React.FC<PatientVoiceExperienceProps> = ({
     };
   }, []);
 
-  const announceAndSpeak = (enText: string, taText: string) => {
+  // Keyboard navigation between scheduled doses (ArrowLeft / ArrowRight)
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (scannerOpen) return;
+      const tag = (e.target as HTMLElement | null)?.tagName;
+      if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return;
+      if (e.key === 'ArrowRight') {
+        e.preventDefault();
+        stepDoseIndex(1);
+      } else if (e.key === 'ArrowLeft') {
+        e.preventDefault();
+        stepDoseIndex(-1);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  });
+
+  const announceAndSpeak = (
+    enText: string,
+    taText: string,
+    cacheKey?: string
+  ) => {
+    lastSpokenRef.current = { en: enText, ta: taText, cacheKey };
     const text = lang === 'ta' ? taText : enText;
     setLiveAnnouncement(text);
+    setAutoplayBlocked(false);
     setIsSpeaking(true);
-    speakText(text, speed, () => setIsSpeaking(false), lang, provider);
+    speakText(text, speed, () => setIsSpeaking(false), lang, provider, {
+      cacheKey,
+      onAutoplayBlocked: () => {
+        setAutoplayBlocked(true);
+        setIsSpeaking(false);
+      },
+    });
   };
 
   useEffect(() => {
@@ -136,10 +188,10 @@ export const PatientVoiceExperience: React.FC<PatientVoiceExperienceProps> = ({
       activeDose.status === 'pending' &&
       !activePlan
     ) {
-      const sentence = composeDoseSpokenText(activeDose, lang);
-      setLiveAnnouncement(sentence);
-      setIsSpeaking(true);
-      speakText(sentence, speed, () => setIsSpeaking(false), lang, provider);
+      const enSentence = composeDoseSpokenText(activeDose, 'en');
+      const taSentence = composeDoseSpokenText(activeDose, 'ta');
+      const cacheKey = `dose-${activeDose.medication.id}-${activeDose.slot}-${lang}-${speed}`;
+      announceAndSpeak(enSentence, taSentence, cacheKey);
     }
   }, [activeDose?.key, patient.id, lang]); // eslint-disable-line react-hooks/exhaustive-deps
 
@@ -149,18 +201,51 @@ export const PatientVoiceExperience: React.FC<PatientVoiceExperienceProps> = ({
       setIsSpeaking(false);
       return;
     }
+    setAutoplayBlocked(false);
     if (!activeDose) {
       announceAndSpeak(
         'All of your approved medications for today are complete.',
-        'இன்றைய அனைத்து மருந்துகளும் எடுத்து முடிக்கப்பட்டுவிட்டன.'
+        'இன்றைய அனைத்து மருந்துகளும் எடுத்து முடிக்கப்பட்டுவிட்டன.',
+        `all-done-${lang}-${speed}`
       );
       return;
     }
-    const sentence = composeDoseSpokenText(activeDose, lang);
-    setLiveAnnouncement(sentence);
-    setIsSpeaking(true);
+    const enSentence = composeDoseSpokenText(activeDose, 'en');
+    const taSentence = composeDoseSpokenText(activeDose, 'ta');
+    const cacheKey = `dose-${activeDose.medication.id}-${activeDose.slot}-${lang}-${speed}`;
     triggerHapticCue(patient.preferences.hapticCues, 20);
-    speakText(sentence, speed, () => setIsSpeaking(false), lang, provider);
+    announceAndSpeak(enSentence, taSentence, cacheKey);
+  };
+
+  const handleReplayLast = () => {
+    if (lastSpokenRef.current) {
+      announceAndSpeak(
+        lastSpokenRef.current.en,
+        lastSpokenRef.current.ta,
+        lastSpokenRef.current.cacheKey
+      );
+      return;
+    }
+    handlePlayGuidance();
+  };
+
+  const stepDoseIndex = (delta: 1 | -1) => {
+    if (scheduledToday.length === 0) return;
+    const currentIdx = activeDose
+      ? scheduledToday.findIndex((d) => d.key === activeDose.key)
+      : 0;
+    const nextIdx =
+      (Math.max(0, currentIdx) + delta + scheduledToday.length) % scheduledToday.length;
+    const target = scheduledToday[nextIdx];
+    if (target) {
+      setSelectedDoseKey(target.key);
+      setActivePlan(null);
+      announceAndSpeak(
+        composeDoseSpokenText(target, 'en'),
+        composeDoseSpokenText(target, 'ta'),
+        `dose-${target.medication.id}-${target.slot}-${lang}-${speed}`
+      );
+    }
   };
 
   const handleTakeConfirmation = () => {
@@ -260,10 +345,116 @@ export const PatientVoiceExperience: React.FC<PatientVoiceExperienceProps> = ({
     }
   };
 
-  const handleVoiceMic = () => {
+  const processPatientUtterance = async (utterance: string) => {
+    const clean = utterance.trim();
+    if (!clean) {
+      handlePlayGuidance();
+      return;
+    }
+
+    setAgentBusy(true);
+    try {
+      const response = await converseWithMedicationAgent({
+        patient,
+        approvedMedications,
+        todayLogs,
+        todayEvents,
+        currentMedicationId: activeDose?.medication.id,
+        currentSlot: activeDose?.slot,
+        conversationHistory: conversationHistory.slice(-6),
+        userUtterance: clean,
+      });
+
+      const assistantText = lang === 'ta' ? response.replyTa : response.replyEn;
+      setConversationHistory((prev) =>
+        [
+          ...prev,
+          { role: 'user' as const, text: clean },
+          { role: 'assistant' as const, text: assistantText },
+        ].slice(-8)
+      );
+
+      // Handle voice-guided navigation actions returned by the agent
+      if (response.navigationAction === 'next_dose') {
+        stepDoseIndex(1);
+      } else if (response.navigationAction === 'previous_dose') {
+        stepDoseIndex(-1);
+      } else if (response.navigationAction === 'open_scanner') {
+        setScannerOpen(true);
+      } else if (
+        response.navigationAction === 'enable_audio_first' ||
+        response.audioFirstRecommended
+      ) {
+        if (!patient.preferences.audioFirstMode) {
+          onToggleAudioFirst(true);
+        }
+      } else if (response.navigationAction === 'disable_audio_first') {
+        if (patient.preferences.audioFirstMode) {
+          onToggleAudioFirst(false);
+        }
+      }
+
+      // Apply persistent state mutations (confirmation, teach-back outcome, caregiver/support alerts)
+      if (response.stateMutations.confirmedDose) {
+        if (response.stateMutations.confirmedDose.duplicateBlocked) {
+          setDuplicateAlertActive(true);
+          playAccessibleChime('alert');
+          setTimeout(() => setDuplicateAlertActive(false), 5000);
+        } else {
+          setJustConfirmed(true);
+          playAccessibleChime('confirm');
+          setTimeout(() => setJustConfirmed(false), 3500);
+        }
+      }
+
+      onAgentStateMutations?.(response.stateMutations, activeDose);
+
+      // If the agent detected a barrier and suggested an adaptive method + teach-back, open visual recovery card
+      if (response.detectedBarrier && response.selectedMethod) {
+        const localVisual = generateAdaptivePlan({
+          barrier: response.detectedBarrier,
+          patient,
+          dose: activeDose,
+          todayLogs,
+        });
+        setActivePlan({
+          ...localVisual,
+          method: response.selectedMethod,
+          spokenGuidanceEn: response.replyEn,
+          spokenGuidanceTa: response.replyTa,
+          teachBackPromptEn:
+            response.teachBackPromptEn || localVisual.teachBackPromptEn,
+          teachBackPromptTa:
+            response.teachBackPromptTa || localVisual.teachBackPromptTa,
+        });
+      }
+
+      announceAndSpeak(response.replyEn, response.replyTa);
+    } catch {
+      // Safe deterministic fallback if server is temporarily unreachable
+      const lower = clean.toLowerCase();
+      if (lower.includes('took') || lower.includes('done') || lower.includes('taken')) {
+        handleTakeConfirmation();
+      } else if (lower.includes('next')) {
+        stepDoseIndex(1);
+      } else if (lower.includes('prev') || lower.includes('back')) {
+        stepDoseIndex(-1);
+      } else if (lower.includes('scan') || lower.includes('camera')) {
+        setScannerOpen(true);
+      } else if (lower.includes('help') || lower.includes('nurse')) {
+        triggerBarrierAssistance('requires_professional_help');
+      } else {
+        handlePlayGuidance();
+      }
+    } finally {
+      setAgentBusy(false);
+    }
+  };
+
+  const startBrowserSpeechRecognitionFallback = () => {
     const cap = inspectVoiceCapabilities();
     if (!cap.speechRecognitionSupported) {
-      triggerHapticCue(patient.preferences.hapticCues, 30);
+      setMicListening(false);
       handlePlayGuidance();
       return;
     }
@@ -284,6 +475,7 @@ export const PatientVoiceExperience: React.FC<PatientVoiceExperienceProps> = ({
     };
     const Recognition = win.SpeechRecognition || win.webkitSpeechRecognition;
     if (!Recognition) {
+      setMicListening(false);
       handlePlayGuidance();
       return;
     }
@@ -296,24 +488,8 @@ export const PatientVoiceExperience: React.FC<PatientVoiceExperienceProps> = ({
       setMicListening(true);
 
       rec.onresult = (event) => {
-        const heard = (event.results[0]?.[0]?.transcript ?? '').toLowerCase();
-        if (heard.includes('took') || heard.includes('done') || heard.includes('taken')) {
-          handleTakeConfirmation();
-        } else if (heard.includes('how many') || heard.includes('count') || heard.includes('quantity')) {
-          triggerBarrierAssistance('misunderstands_quantity');
-        } else if (heard.includes('when') || heard.includes('time') || heard.includes('food')) {
-          triggerBarrierAssistance('misunderstands_timing');
-        } else if (heard.includes('box') || heard.includes('which') || heard.includes('identify')) {
-          triggerBarrierAssistance('cannot_identify_medicine');
-        } else if (heard.includes('already') || heard.includes('sure')) {
-          triggerBarrierAssistance('unsure_if_taken');
-        } else if (heard.includes('not arrived') || heard.includes('missing') || heard.includes('empty')) {
-          triggerBarrierAssistance('medicine_not_arrived');
-        } else if (heard.includes('help') || heard.includes('confused') || heard.includes('nurse')) {
-          triggerBarrierAssistance('requires_professional_help');
-        } else {
-          handlePlayGuidance();
-        }
+        const heard = event.results[0]?.[0]?.transcript ?? '';
+        void processPatientUtterance(heard);
       };
       rec.onerror = () => {
         setMicListening(false);
@@ -327,6 +503,34 @@ export const PatientVoiceExperience: React.FC<PatientVoiceExperienceProps> = ({
     }
   };
 
+  const handleVoiceMic = async () => {
+    if (micListening || agentBusy) return;
+    stopSpeaking();
+    setIsSpeaking(false);
+    triggerHapticCue(patient.preferences.hapticCues, 30);
+
+    const cap = inspectVoiceCapabilities();
+    // Prefer Browser SpeechRecognition when available (instant end-of-utterance detection),
+    // and use server ElevenLabs STT MediaRecorder path when SpeechRecognition is absent or when user prefers ElevenLabs.
+    if (cap.mediaRecorderSupported && (!cap.speechRecognitionSupported || provider === 'elevenlabs_stub')) {
+      setMicListening(true);
+      const sttRes = await recordAndTranscribeWithServer(lang, 4200);
+      setMicListening(false);
+      if (sttRes.transcript) {
+        await processPatientUtterance(sttRes.transcript);
+        return;
+      }
+      if (cap.speechRecognitionSupported) {
+        startBrowserSpeechRecognitionFallback();
+        return;
+      }
+      handlePlayGuidance();
+      return;
+    }
+
+    startBrowserSpeechRecognitionFallback();
+  };
+
   // AUDIO-FIRST SCREENLESS MODE (for completely blind patients — pure 4-quadrant high-contrast touch canvas, ZERO visible text)
   if (patient.preferences.audioFirstMode) {
     return (
@@ -335,8 +539,8 @@ export const PatientVoiceExperience: React.FC<PatientVoiceExperienceProps> = ({
           {liveAnnouncement}
         </div>
 
-        {/* Exit Audio-First Mode icon bar (zero text) */}
-        <div className="flex items-center justify-between max-w-4xl w-full mx-auto">
+        {/* Exit Audio-First Mode & voice icon bar (zero text) */}
+        <div className="flex items-center justify-between max-w-4xl w-full mx-auto gap-2">
           <button
             type="button"
             onClick={() => onToggleLanguage()}
@@ -348,10 +552,19 @@ export const PatientVoiceExperience: React.FC<PatientVoiceExperienceProps> = ({
 
           <button
             type="button"
+            onClick={handleReplayLast}
+            aria-label="Replay last spoken instruction"
+            className="min-h-[56px] min-w-[56px] rounded-2xl bg-slate-800 border-2 border-slate-500 flex items-center justify-center hover:bg-slate-700"
+          >
+            <RotateCw className="w-7 h-7" aria-hidden="true" />
+          </button>
+
+          <button
+            type="button"
             onClick={handleVoiceMic}
-            aria-label="Speak voice command"
-            className={`min-h-[56px] min-w-[56px] rounded-2xl border-2 flex items-center justify-center ${
-              micListening
+            aria-label="Speak to medication assistance agent"
+            className={`min-h-[56px] min-w-[72px] rounded-2xl border-2 flex items-center justify-center ${
+              micListening || agentBusy
                 ? 'bg-red-600 border-white animate-pulse'
                 : 'bg-slate-800 border-slate-500 hover:bg-slate-700'
             }`}
@@ -380,8 +593,10 @@ export const PatientVoiceExperience: React.FC<PatientVoiceExperienceProps> = ({
           <button
             type="button"
             onClick={handlePlayGuidance}
-            aria-label="Hear current medication instructions"
-            className="min-h-[160px] rounded-3xl bg-[#0047AB] border-4 border-white flex items-center justify-center active:scale-[0.98] transition-transform"
+            aria-label="Hear current medication instructions or stop speaking"
+            className={`min-h-[160px] rounded-3xl bg-[#0047AB] border-4 border-white flex items-center justify-center active:scale-[0.98] transition-transform ${
+              autoplayBlocked ? 'ring-4 ring-amber-400 animate-pulse' : ''
+            }`}
           >
             {isSpeaking ? (
               <Square className="w-20 h-20 fill-current" aria-hidden="true" />
@@ -458,6 +673,17 @@ export const PatientVoiceExperience: React.FC<PatientVoiceExperienceProps> = ({
     activeDose && activeReminderDoseKey === activeDose.key
   );
 
+  const assistantOrbState: 'idle' | 'listening' | 'processing' | 'speaking' | 'blocked' =
+    micListening
+      ? 'listening'
+      : agentBusy
+      ? 'processing'
+      : isSpeaking
+      ? 'speaking'
+      : autoplayBlocked
+      ? 'blocked'
+      : 'idle';
+
   return (
     <div className="max-w-5xl mx-auto px-3 sm:px-6 py-4 sm:py-6 space-y-5">
       {/* Screen-reader live region (visually hidden) */}
@@ -465,47 +691,116 @@ export const PatientVoiceExperience: React.FC<PatientVoiceExperienceProps> = ({
         {liveAnnouncement}
       </div>
 
-      {/* Zero-Text Top Voice & Accessibility Control Bar */}
-      <div className="flex items-center justify-between gap-2 sm:gap-3 bg-[var(--surface-card)] border-2 border-[var(--border-hairline)] rounded-3xl p-3">
-        <div className="flex items-center gap-2 sm:gap-3">
+      {/* Prominent Personal Voice Assistant Hub (Zero Visible Text) */}
+      <div
+        aria-label="Personal Voice Assistant Controls"
+        className="bg-[var(--surface-card)] border-2 border-[var(--border-hairline)] rounded-3xl p-4 sm:p-5 flex flex-wrap items-center justify-between gap-4"
+      >
+        <div className="flex items-center gap-3 sm:gap-4">
+          {/* Animated Voice Assistant Orb (Mic / Processing / Speaking) */}
           <button
             type="button"
-            onClick={handlePlayGuidance}
-            aria-label={isSpeaking ? 'Stop speaking' : 'Listen to medication plan'}
-            className={`min-h-[60px] min-w-[76px] sm:min-w-[100px] px-4 rounded-2xl flex items-center justify-center transition-colors ${
+            onClick={
               isSpeaking
-                ? 'bg-amber-700 text-white'
-                : 'bg-[var(--accent-primary)] text-white hover:bg-[var(--accent-primary-hover)]'
-            }`}
+                ? () => {
+                    stopSpeaking();
+                    setIsSpeaking(false);
+                  }
+                : handleVoiceMic
+            }
+            aria-label={
+              assistantOrbState === 'listening'
+                ? 'Listening to your voice'
+                : assistantOrbState === 'processing'
+                ? 'Understanding your medication request'
+                : assistantOrbState === 'speaking'
+                ? 'Assistant is speaking. Tap to interrupt.'
+                : 'Tap to speak to your DoseBridge voice assistant'
+            }
+            className="relative w-[76px] h-[76px] rounded-full flex items-center justify-center shrink-0 focus-visible:outline-none focus-visible:ring-4 focus-visible:ring-[var(--accent-primary)]"
           >
-            {isSpeaking ? (
-              <Square className="w-8 h-8 fill-current" aria-hidden="true" />
-            ) : (
-              <Volume2 className="w-9 h-9" aria-hidden="true" />
-            )}
+            {/* Outer breathing / ripple aura */}
+            <span
+              aria-hidden="true"
+              className={`absolute inset-0 rounded-full ${
+                assistantOrbState === 'listening'
+                  ? 'bg-red-500/35 animate-orb-ripple'
+                  : assistantOrbState === 'speaking'
+                  ? 'bg-emerald-500/35 animate-orb-ripple'
+                  : assistantOrbState === 'processing'
+                  ? 'bg-amber-500/35 animate-orb-breathe'
+                  : assistantOrbState === 'blocked'
+                  ? 'bg-amber-400/45 animate-pulse'
+                  : 'bg-[var(--accent-primary)]/25 animate-orb-breathe'
+              }`}
+            />
+            <span
+              aria-hidden="true"
+              className={`relative w-[64px] h-[64px] rounded-full border-2 flex items-center justify-center shadow-sm transition-colors ${
+                assistantOrbState === 'listening'
+                  ? 'bg-red-700 border-white text-white'
+                  : assistantOrbState === 'speaking'
+                  ? 'bg-emerald-700 border-white text-white'
+                  : assistantOrbState === 'processing'
+                  ? 'bg-amber-700 border-white text-white'
+                  : 'bg-[var(--accent-primary)] border-white/80 text-white hover:bg-[var(--accent-primary-hover)]'
+              }`}
+            >
+              {assistantOrbState === 'speaking' ? (
+                <Square className="w-7 h-7 fill-current" aria-hidden="true" />
+              ) : assistantOrbState === 'processing' ? (
+                <Sparkles className="w-8 h-8 animate-spin" aria-hidden="true" />
+              ) : (
+                <Mic className="w-8 h-8" aria-hidden="true" />
+              )}
+            </span>
           </button>
 
-          <button
-            type="button"
-            onClick={handleVoiceMic}
-            aria-label="Ask or respond by voice microphone"
-            className={`min-h-[60px] min-w-[64px] px-4 rounded-2xl border-2 flex items-center justify-center transition-colors ${
-              micListening
-                ? 'bg-red-700 text-white border-red-900 animate-pulse'
-                : 'bg-[var(--surface-subtle)] text-[var(--ink-primary)] border-[var(--border-hairline)] hover:bg-slate-200'
-            }`}
-          >
-            <Mic className="w-8 h-8" aria-hidden="true" />
-          </button>
+          {/* Direct Play / Replay / Scan Controls */}
+          <div className="flex items-center gap-2 sm:gap-2.5">
+            <button
+              type="button"
+              onClick={handlePlayGuidance}
+              aria-label={
+                isSpeaking
+                  ? 'Stop speaking'
+                  : autoplayBlocked
+                  ? 'Tap to enable and play medication voice guidance'
+                  : 'Listen to current medication guidance'
+              }
+              className={`min-h-[58px] min-w-[72px] px-4 rounded-2xl flex items-center justify-center transition-colors ${
+                isSpeaking
+                  ? 'bg-amber-700 text-white'
+                  : autoplayBlocked
+                  ? 'bg-[var(--accent-primary)] text-white ring-4 ring-amber-400 animate-pulse'
+                  : 'bg-[var(--surface-subtle)] border-2 border-[var(--border-hairline)] text-[var(--ink-primary)] hover:border-[var(--accent-primary)]'
+              }`}
+            >
+              {isSpeaking ? (
+                <Square className="w-7 h-7 fill-current" aria-hidden="true" />
+              ) : (
+                <Volume2 className="w-8 h-8 text-[var(--accent-primary)]" aria-hidden="true" />
+              )}
+            </button>
 
-          <button
-            type="button"
-            onClick={() => setScannerOpen(true)}
-            aria-label="Open camera to scan medicine package"
-            className="min-h-[60px] min-w-[64px] px-4 rounded-2xl border-2 border-[var(--border-hairline)] bg-[var(--surface-subtle)] text-[var(--ink-primary)] flex items-center justify-center hover:bg-slate-200"
-          >
-            <Camera className="w-8 h-8" aria-hidden="true" />
-          </button>
+            <button
+              type="button"
+              onClick={handleReplayLast}
+              aria-label="Replay last voice guidance"
+              className="min-h-[58px] min-w-[58px] px-3 rounded-2xl border-2 border-[var(--border-hairline)] bg-[var(--surface-subtle)] text-[var(--ink-primary)] flex items-center justify-center hover:border-[var(--accent-primary)]"
+            >
+              <RotateCw className="w-7 h-7" aria-hidden="true" />
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setScannerOpen(true)}
+              aria-label="Open camera to scan medicine package"
+              className="min-h-[58px] min-w-[58px] px-3 rounded-2xl border-2 border-[var(--border-hairline)] bg-[var(--surface-subtle)] text-[var(--ink-primary)] flex items-center justify-center hover:border-[var(--accent-primary)]"
+            >
+              <Camera className="w-7 h-7" aria-hidden="true" />
+            </button>
+          </div>
         </div>
 
         <div className="flex items-center gap-2">
@@ -525,7 +820,7 @@ export const PatientVoiceExperience: React.FC<PatientVoiceExperienceProps> = ({
             }
             className={`min-h-[56px] min-w-[56px] rounded-2xl border-2 flex items-center justify-center transition-colors ${
               lang === 'ta'
-                ? 'bg-amber-100 border-amber-800 text-amber-950'
+                ? 'bg-[var(--status-warn-bg)] border-[var(--status-warn-border)] text-[var(--status-warn-ink)]'
                 : 'bg-[var(--surface-subtle)] border-[var(--border-hairline)] text-[var(--ink-primary)]'
             }`}
           >
@@ -542,7 +837,7 @@ export const PatientVoiceExperience: React.FC<PatientVoiceExperienceProps> = ({
               );
             }}
             aria-label="Enable Audio-First screenless mode"
-            className="min-h-[56px] min-w-[56px] rounded-2xl border-2 border-[var(--border-hairline)] bg-[var(--surface-subtle)] text-[var(--ink-primary)] flex items-center justify-center hover:bg-slate-200"
+            className="min-h-[56px] min-w-[56px] rounded-2xl border-2 border-[var(--border-hairline)] bg-[var(--surface-subtle)] text-[var(--ink-primary)] flex items-center justify-center hover:border-[var(--accent-primary)]"
           >
             <Headphones className="w-7 h-7" aria-hidden="true" />
           </button>
@@ -598,7 +893,8 @@ export const PatientVoiceExperience: React.FC<PatientVoiceExperienceProps> = ({
                   setSelectedDoseKey(item.key);
                   announceAndSpeak(
                     composeDoseSpokenText(item, 'en'),
-                    composeDoseSpokenText(item, 'ta')
+                    composeDoseSpokenText(item, 'ta'),
+                    `dose-${item.medication.id}-${item.slot}-${lang}-${speed}`
                   );
                 }}
                 aria-label={`Inspect completed ${item.medication.name}`}
@@ -650,19 +946,14 @@ export const PatientVoiceExperience: React.FC<PatientVoiceExperienceProps> = ({
           {/* Row 2: Real Medicine Package Photo + Animated Pill Dosage Visual */}
           <div className="grid grid-cols-1 md:grid-cols-2 gap-5 items-stretch">
             <div className="rounded-3xl bg-[var(--surface-subtle)] border-2 border-[var(--border-hairline)] overflow-hidden flex items-center justify-center min-h-[220px] p-3 relative">
-              {activeDose.medication.packageImageUrl ? (
-                <img
-                  src={activeDose.medication.packageImageUrl}
-                  alt={activeDose.medication.name}
-                  className="w-full h-56 object-cover rounded-2xl"
-                />
-              ) : (
-                <PillGraphic
-                  shape={activeDose.medication.shape}
-                  color={activeDose.medication.color}
-                  size="xl"
-                />
-              )}
+              <PackagePhoto
+                src={activeDose.medication.packageImageUrl}
+                alt={activeDose.medication.name}
+                shape={activeDose.medication.shape}
+                color={activeDose.medication.color}
+                className="w-full h-56 object-cover rounded-2xl"
+                fallbackSize="xl"
+              />
             </div>
 
             <div className="rounded-3xl bg-[var(--surface-subtle)] border-2 border-[var(--border-hairline)] p-6 flex flex-col items-center justify-center min-h-[220px]">
@@ -682,9 +973,9 @@ export const PatientVoiceExperience: React.FC<PatientVoiceExperienceProps> = ({
             <div
               role="alert"
               aria-label="Duplicate confirmation prevented"
-              className="p-5 rounded-3xl bg-amber-100 border-4 border-amber-800 flex items-center justify-center"
+              className="p-5 rounded-3xl bg-[var(--status-warn-bg)] border-4 border-[var(--status-warn-border)] text-[var(--status-warn-ink)] flex items-center justify-center"
             >
-              <ShieldAlert className="w-14 h-14 text-amber-900" aria-hidden="true" />
+              <ShieldAlert className="w-14 h-14" aria-hidden="true" />
             </div>
           )}
 
@@ -692,9 +983,9 @@ export const PatientVoiceExperience: React.FC<PatientVoiceExperienceProps> = ({
             <div
               role="status"
               aria-label="Dose confirmed"
-              className="p-5 rounded-3xl bg-emerald-100 border-4 border-emerald-800 flex items-center justify-center"
+              className="p-5 rounded-3xl bg-[var(--status-ok-bg)] border-4 border-[var(--status-ok-border)] text-[var(--status-ok-ink)] flex items-center justify-center"
             >
-              <CheckCheck className="w-14 h-14 text-emerald-900" aria-hidden="true" />
+              <CheckCheck className="w-14 h-14" aria-hidden="true" />
             </div>
           )}
 
@@ -867,12 +1158,23 @@ export const PatientVoiceExperience: React.FC<PatientVoiceExperienceProps> = ({
         </section>
       )}
 
-      {/* Visual Dose Progress Strip (zero text) */}
+      {/* Visual Dose Progress Strip with Tactile Prev/Next Controls (zero text) */}
       {scheduledToday.length > 0 && (
         <div
           aria-label="Today's medication schedule orbs"
           className="flex items-center justify-center gap-3 flex-wrap pt-1"
         >
+          {scheduledToday.length > 1 && (
+            <button
+              type="button"
+              onClick={() => stepDoseIndex(-1)}
+              aria-label="Previous scheduled dose"
+              className="w-12 h-14 rounded-2xl border-2 border-[var(--border-hairline)] bg-[var(--surface-card)] flex items-center justify-center hover:border-[var(--accent-primary)]"
+            >
+              <ChevronLeft className="w-7 h-7" aria-hidden="true" />
+            </button>
+          )}
+
           {scheduledToday.map((item) => {
             const isCurrent = activeDose?.key === item.key;
             const isTaken = item.status === 'taken';
@@ -885,7 +1187,8 @@ export const PatientVoiceExperience: React.FC<PatientVoiceExperienceProps> = ({
                   setActivePlan(null);
                   announceAndSpeak(
                     composeDoseSpokenText(item, 'en'),
-                    composeDoseSpokenText(item, 'ta')
+                    composeDoseSpokenText(item, 'ta'),
+                    `dose-${item.medication.id}-${item.slot}-${lang}-${speed}`
                   );
                 }}
                 aria-label={`Select ${item.medication.name} for ${item.slot}`}
@@ -906,6 +1209,17 @@ export const PatientVoiceExperience: React.FC<PatientVoiceExperienceProps> = ({
               </button>
             );
           })}
+
+          {scheduledToday.length > 1 && (
+            <button
+              type="button"
+              onClick={() => stepDoseIndex(1)}
+              aria-label="Next scheduled dose"
+              className="w-12 h-14 rounded-2xl border-2 border-[var(--border-hairline)] bg-[var(--surface-card)] flex items-center justify-center hover:border-[var(--accent-primary)]"
+            >
+              <ChevronRight className="w-7 h-7" aria-hidden="true" />
+            </button>
+          )}
         </div>
       )}
 
@@ -929,7 +1243,8 @@ export const PatientVoiceExperience: React.FC<PatientVoiceExperienceProps> = ({
             setSelectedDoseKey(matchingDose.key);
             announceAndSpeak(
               composeDoseSpokenText(matchingDose, 'en'),
-              composeDoseSpokenText(matchingDose, 'ta')
+              composeDoseSpokenText(matchingDose, 'ta'),
+              `dose-${matchingDose.medication.id}-${matchingDose.slot}-${lang}-${speed}`
             );
           } else {
             announceAndSpeak(
